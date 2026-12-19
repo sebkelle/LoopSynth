@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
@@ -145,8 +147,8 @@ fun ControlPanel(
     activeDjEffect: Int? = uiState.activeDjEffect,
     onDjEffectChange: (Int?) -> Unit = {}
 ) {
-    // Standardmäßig ist der Custom-Modus (🎙️ Meine Töne) aktiv
-    var isCustomMode by remember { mutableStateOf(true) }
+    // Standardmäßig sind die Instrumente aktiv (Mikrofon-Slots sind anfangs leer)
+    var isCustomMode by remember { mutableStateOf(false) }
     // Modus für die 3 großen DJ Performance-Pads
     var isFxMode by remember { mutableStateOf(false) }
 
@@ -218,154 +220,6 @@ fun ControlPanel(
                     )
                 }
 
-                // 2. Undo-Button (↩️, 48.dp)
-                val canUndo = uiState.canUndo
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (canUndo) Color(0xFFFFD740).copy(alpha = 0.25f)
-                            else Color.White.copy(alpha = 0.05f)
-                        )
-                        .border(
-                            1.5.dp,
-                            if (canUndo) Color(0xFFFFD740) else Color.White.copy(alpha = 0.15f),
-                            RoundedCornerShape(12.dp)
-                        )
-                        .clickable(enabled = canUndo) { onUndo() }
-                        .a11yButton("Rückgängig"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "↩️",
-                        color = if (canUndo) Color(0xFFFFD740) else Color.White.copy(alpha = 0.3f),
-                        fontSize = 16.sp
-                    )
-                }
-
-                // 3. Random-Groove Button (🎲, 48.dp)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFE040FB).copy(alpha = 0.25f))
-                        .border(
-                            1.5.dp,
-                            Color(0xFFE040FB),
-                            RoundedCornerShape(12.dp)
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onGenerateRandomGroove()
-                        }
-                        .a11yButton("Zufälligen Groove erzeugen"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "🎲",
-                        fontSize = 16.sp
-                    )
-                }
-
-                // 4. Modus-Wechsler (🎙️ Meine Töne ↔ 🎹 Instrumente)
-                Box(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (isCustomMode) Color(0xFFAEEA00).copy(alpha = 0.25f)
-                            else Color(0xFF00E5FF).copy(alpha = 0.25f)
-                        )
-                        .border(
-                            1.5.dp,
-                            if (isCustomMode) Color(0xFFAEEA00) else Color(0xFF00E5FF),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .clickable {
-                            isFxMode = false
-                            isCustomMode = !isCustomMode
-                        }
-                        .a11yButton(
-                            if (isCustomMode) "Modus Meine Töne, wechseln zu Instrumenten"
-                            else "Modus Instrumente, wechseln zu Meine Töne"
-                        )
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = if (isCustomMode) "🎙️ Meine Töne" else "🎹 Instrumente",
-                            color = if (isCustomMode) Color(0xFFAEEA00) else Color(0xFF00E5FF),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "⇆",
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                // 4b. Sound-Editor Button (🎛️ Sound)
-                Box(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF69F0AE).copy(alpha = 0.25f))
-                        .border(
-                            1.5.dp,
-                            Color(0xFF69F0AE),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .clickable { onOpenSynthEditor() }
-                        .a11yButton("Sound-Editor öffnen")
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "🎛️ Sound",
-                        color = Color(0xFF69F0AE),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
-                // 4c. Umschalt-Button ⚡ FX (neben 🎛️ Sound)
-                Box(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (isFxMode) Color(0xFFFFD54F).copy(alpha = 0.4f)
-                            else Color(0xFFFFD54F).copy(alpha = 0.2f)
-                        )
-                        .border(
-                            1.5.dp,
-                            if (isFxMode) Color(0xFFFFD54F) else Color(0xFFFFD54F).copy(alpha = 0.6f),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            isFxMode = !isFxMode
-                        }
-                        .a11yButton("Effekt-Pads", stateDesc = if (isFxMode) "an" else "aus")
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "⚡ FX",
-                        color = Color(0xFFFFD54F),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
                 // 5. Tempo-Regler (BPM-Slider)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -395,6 +249,127 @@ fun ControlPanel(
                             activeTrackColor = Color(0xFFFFD740),
                             inactiveTrackColor = Color(0xFF263248)
                         )
+                    )
+                }
+
+                // 4. Tab-Umschalter (Instrumente | Meine Töne | FX) als segmentierte Auswahl
+                Row(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.5.dp, Color(0xFF2A364F), RoundedCornerShape(14.dp))
+                ) {
+                    val tabs = listOf(
+                        Triple("🎹 Inst.", Color(0xFF00E5FF), "Instrumente"),
+                        Triple("🎙️ Töne", Color(0xFFAEEA00), "Meine Töne"),
+                        Triple("⚡ FX", Color(0xFFFFD54F), "Effekt-Pads")
+                    )
+                    tabs.forEachIndexed { i, (label, accent, desc) ->
+                        val selected = when (i) {
+                            0 -> !isCustomMode && !isFxMode
+                            1 -> isCustomMode && !isFxMode
+                            else -> isFxMode
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .widthIn(min = 60.dp)
+                                .background(if (selected) accent.copy(alpha = 0.3f) else Color.Transparent)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    isFxMode = (i == 2)
+                                    isCustomMode = (i == 1)
+                                }
+                                .a11yButton(desc, stateDesc = if (selected) "ausgewählt" else null)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) accent else Color.White.copy(alpha = 0.7f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+
+                // Trenner Transport | Bearbeiten
+                Spacer(modifier = Modifier.width(6.dp))
+
+                // 4b. Sound-Editor Button (🎛️ Sound)
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
+                        .border(
+                            1.5.dp,
+                            Color(0xFFB0BEC5),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable { onOpenSynthEditor() }
+                        .a11yButton("Sound-Editor öffnen")
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "🎛️ Sound",
+                        color = Color(0xFFB0BEC5),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                // 2. Undo-Button (↩️, 48.dp)
+                val canUndo = uiState.canUndo
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (canUndo) Color(0xFFB0BEC5).copy(alpha = 0.25f)
+                            else Color.White.copy(alpha = 0.05f)
+                        )
+                        .border(
+                            1.5.dp,
+                            if (canUndo) Color(0xFFB0BEC5) else Color.White.copy(alpha = 0.15f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable(enabled = canUndo) { onUndo() }
+                        .a11yButton("Rückgängig"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "↩️",
+                        color = if (canUndo) Color(0xFFB0BEC5) else Color.White.copy(alpha = 0.3f),
+                        fontSize = 16.sp
+                    )
+                }
+
+                // 3. Random-Groove Button (🎲, 48.dp)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
+                        .border(
+                            1.5.dp,
+                            Color(0xFFB0BEC5),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onGenerateRandomGroove()
+                        }
+                        .a11yButton("Zufälligen Groove erzeugen"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "🎲",
+                        fontSize = 16.sp
                     )
                 }
 
