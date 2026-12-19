@@ -1,0 +1,281 @@
+package com.example.loopsynth
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+
+class MainActivity : ComponentActivity() {
+    private val viewModel = LoopViewModel()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        hideSystemUI()
+
+        lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.startAudio()
+                Lifecycle.Event.ON_PAUSE -> viewModel.pauseAudio()
+                else -> {}
+            }
+        })
+
+        setContent {
+            com.example.loopsynth.ui.theme.LoopSynthTheme {
+                LoopSynthApp(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemUI()
+        }
+    }
+
+    private fun hideSystemUI() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).let { controller ->
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+}
+
+@Composable
+fun LoopSynthApp(
+    viewModel: LoopViewModel = remember { LoopViewModel() }
+) {
+    val uiState by viewModel.uiState.collectAsState()
+    val pulseTrigger by viewModel.pulseTrigger.collectAsState()
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+
+    // Selected Instrument (0 = Kick, 1 = Snare, 2 = Hi-Hat, 3 = Bass, 4 = Synth, 5 = Marimba, 6 = Pad, 7..10 = Custom Slots 1..4)
+    var selectedInstrument by remember { mutableIntStateOf(0) }
+
+    // State für die Anzeige des Sound-Editors (SynthEditorSheet)
+    var showSynthEditor by remember { mutableStateOf(false) }
+
+    // Synchronisiere selectedInstrument, wenn sich das aktive Instrument im ViewModel ändert (z. B. nach Aufnahmen)
+    LaunchedEffect(uiState.selectedInstrument) {
+        selectedInstrument = uiState.selectedInstrument
+    }
+
+    // Permission Handling für die Mikrofon-Aufnahme
+    var pendingRecordSlot by remember { mutableStateOf<Int?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            pendingRecordSlot?.let { slot ->
+                viewModel.startRecordingCustomSlot(slot)
+                pendingRecordSlot = null
+            }
+        } else {
+            pendingRecordSlot = null
+        }
+    }
+
+    val handleRecordSlot: (Int) -> Unit = { slotIndex ->
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasPermission) {
+            viewModel.startRecordingCustomSlot(slotIndex)
+        } else {
+            pendingRecordSlot = slotIndex
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF080B12)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF080B12))
+            ) {
+                // 1. Spielfeld
+                RadialSequencerCanvas(
+                    orbs = uiState.orbs,
+                    playheadAngle = uiState.playheadAngle,
+                    isPlaying = uiState.isPlaying,
+                    bpm = uiState.bpm,
+                    selectedInstrument = selectedInstrument,
+                    pulseTrigger = pulseTrigger,
+                    kickPulseTimestamp = uiState.kickPulseTimestamp,
+                    mutedInstruments = uiState.mutedInstruments,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    onGestureStart = { viewModel.saveUndoSnapshot() },
+                    onAddOrb = { angle, radius, size, inst ->
+                        viewModel.addOrb(angle, radius, size, inst)
+                    },
+                    onMoveOrb = { id, angle, radius ->
+                        viewModel.moveOrb(id, angle, radius)
+                    },
+                    onResizeOrb = { id, size ->
+                        viewModel.resizeOrb(id, size)
+                    },
+                    onDeleteOrb = { id ->
+                        viewModel.removeOrb(id)
+                    },
+                    onUpdateOrbArc = { id, angle, radius, sweep ->
+                        viewModel.updateOrbArc(id, angle, radius, sweep)
+                    }
+                )
+
+                // 2. ControlPanel direkt darunter
+                ControlPanel(
+                    uiState = uiState,
+                    selectedInstrument = selectedInstrument,
+                    activeDjEffect = uiState.activeDjEffect,
+                    onDjEffectChange = { viewModel.setDjEffect(it) },
+                    onSelectInstrument = { idx ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        selectedInstrument = idx
+                        viewModel.selectInstrument(idx)
+                    },
+                    onTogglePlay = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.togglePlay()
+                    },
+                    onBpmChange = { newBpm ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.setBpm(newBpm)
+                    },
+                    onGeneratePresetPattern = { instIdx ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.generatePresetPattern(instIdx, 4)
+                    },
+                    onClearAll = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.clearAll()
+                    },
+                    onUndo = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.undo()
+                    },
+                    onGenerateRandomGroove = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.generateRandomGroove()
+                    },
+                    onToggleMute = { instIdx ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.toggleMute(instIdx)
+                    },
+                    onRecordSlot = { slotIndex ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        handleRecordSlot(slotIndex)
+                    },
+                    onStopRecordingEarly = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.stopRecordingEarly()
+                    },
+                    onClearInstrument = { instIdx ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.clearInstrument(instIdx)
+                    },
+                    onOpenSynthEditor = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showSynthEditor = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+
+            // 3. SynthEditorSheet Overlay
+            if (showSynthEditor) {
+                val currentInstInfo = (Instruments + CustomInstruments).find { it.index == selectedInstrument }
+                val trackName = currentInstInfo?.let { "${it.symbol} ${it.name}" } ?: "🎹 Synth"
+                val trackColor = currentInstInfo?.color ?: Color(0xFF69F0AE)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showSynthEditor = false },
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    SynthEditorSheet(
+                        trackName = trackName,
+                        trackColor = trackColor,
+                        activePatch = uiState.activePatch,
+                        savedPresets = uiState.savedPresets,
+                        onPatchChange = { patch -> viewModel.updateActivePatch(patch) },
+                        onPreviewSound = { viewModel.updateActivePatch(uiState.activePatch, playPreview = true) },
+                        onResetPatch = { viewModel.resetActivePatch() },
+                        onSavePreset = { name -> viewModel.saveCurrentPatchAs(name) },
+                        onLoadPreset = { patch -> viewModel.loadSavedPatch(patch) },
+                        onDeletePreset = { name -> viewModel.deleteSavedPatch(name) },
+                        onDismiss = { showSynthEditor = false },
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* Verhindert Klicks durch das Sheet hindurch */ }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+fun LoopSynthAppPreview() {
+    com.example.loopsynth.ui.theme.LoopSynthTheme {
+        LoopSynthApp()
+    }
+}
