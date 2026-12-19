@@ -44,6 +44,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -60,6 +66,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+
+/** Markiert ein Element für TalkBack als Button mit Beschreibung und optionalem Zustand. */
+private fun Modifier.a11yButton(description: String, stateDesc: String? = null): Modifier =
+    semantics {
+        contentDescription = description
+        role = Role.Button
+        if (stateDesc != null) stateDescription = stateDesc
+    }
 
 data class InstrumentInfo(
     val index: Int,
@@ -108,7 +122,7 @@ val DjPads = listOf(
 )
 
 /**
- * Kompaktes Bedienfeld für LoopSynth (120.dp Gesamthöhe, kein horizontales Scrollen).
+ * Kompaktes Bedienfeld für LoopSynth (128.dp Gesamthöhe, kein horizontales Scrollen).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -157,7 +171,7 @@ fun ControlPanel(
 
     Surface(
         modifier = modifier
-            .height(120.dp)
+            .height(128.dp)
             .fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = Color(0xF00D111A),
@@ -174,14 +188,14 @@ fun ControlPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(48.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // 1. Play / Pause Button (Groß & Farbig, 44.dp)
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(
                             if (uiState.isPlaying) Color(0xFF00E5FF).copy(alpha = 0.25f)
@@ -192,7 +206,8 @@ fun ControlPanel(
                             if (uiState.isPlaying) Color(0xFF00E5FF) else Color(0xFFFF5252),
                             CircleShape
                         )
-                        .clickable { onTogglePlay() },
+                        .clickable { onTogglePlay() }
+                        .a11yButton(if (uiState.isPlaying) "Pause" else "Abspielen"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -203,11 +218,11 @@ fun ControlPanel(
                     )
                 }
 
-                // 2. Undo-Button (↩️, 40.dp)
+                // 2. Undo-Button (↩️, 48.dp)
                 val canUndo = uiState.canUndo
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (canUndo) Color(0xFFFFD740).copy(alpha = 0.25f)
@@ -218,7 +233,8 @@ fun ControlPanel(
                             if (canUndo) Color(0xFFFFD740) else Color.White.copy(alpha = 0.15f),
                             RoundedCornerShape(12.dp)
                         )
-                        .clickable(enabled = canUndo) { onUndo() },
+                        .clickable(enabled = canUndo) { onUndo() }
+                        .a11yButton("Rückgängig"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -228,10 +244,10 @@ fun ControlPanel(
                     )
                 }
 
-                // 3. Random-Groove Button (🎲, 40.dp)
+                // 3. Random-Groove Button (🎲, 48.dp)
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFE040FB).copy(alpha = 0.25f))
                         .border(
@@ -242,7 +258,8 @@ fun ControlPanel(
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onGenerateRandomGroove()
-                        },
+                        }
+                        .a11yButton("Zufälligen Groove erzeugen"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -254,7 +271,7 @@ fun ControlPanel(
                 // 4. Modus-Wechsler (🎙️ Meine Töne ↔ 🎹 Instrumente)
                 Box(
                     modifier = Modifier
-                        .height(40.dp)
+                        .height(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (isCustomMode) Color(0xFFAEEA00).copy(alpha = 0.25f)
@@ -269,6 +286,10 @@ fun ControlPanel(
                             isFxMode = false
                             isCustomMode = !isCustomMode
                         }
+                        .a11yButton(
+                            if (isCustomMode) "Modus Meine Töne, wechseln zu Instrumenten"
+                            else "Modus Instrumente, wechseln zu Meine Töne"
+                        )
                         .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -294,7 +315,7 @@ fun ControlPanel(
                 // 4b. Sound-Editor Button (🎛️ Sound)
                 Box(
                     modifier = Modifier
-                        .height(40.dp)
+                        .height(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF69F0AE).copy(alpha = 0.25f))
                         .border(
@@ -303,6 +324,7 @@ fun ControlPanel(
                             RoundedCornerShape(14.dp)
                         )
                         .clickable { onOpenSynthEditor() }
+                        .a11yButton("Sound-Editor öffnen")
                         .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -317,7 +339,7 @@ fun ControlPanel(
                 // 4c. Umschalt-Button ⚡ FX (neben 🎛️ Sound)
                 Box(
                     modifier = Modifier
-                        .height(40.dp)
+                        .height(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (isFxMode) Color(0xFFFFD54F).copy(alpha = 0.4f)
@@ -332,6 +354,7 @@ fun ControlPanel(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             isFxMode = !isFxMode
                         }
+                        .a11yButton("Effekt-Pads", stateDesc = if (isFxMode) "an" else "aus")
                         .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -349,7 +372,7 @@ fun ControlPanel(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
+                        .height(48.dp)
                         .padding(horizontal = 2.dp)
                 ) {
                     Text(
@@ -365,7 +388,8 @@ fun ControlPanel(
                         valueRange = LoopViewModel.MIN_BPM.toFloat()..LoopViewModel.MAX_BPM.toFloat(),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(20.dp),
+                            .height(32.dp)
+                            .semantics { contentDescription = "Tempo" },
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFFFD740),
                             activeTrackColor = Color(0xFFFFD740),
@@ -374,10 +398,10 @@ fun ControlPanel(
                     )
                 }
 
-                // 6. Löschen-Button (🗑️, Hold-to-Clear, 40.dp)
+                // 6. Löschen-Button (🗑️, Hold-to-Clear, 48.dp)
                 HoldToClearResetPill(
                     onClearAll = onClearAll,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 )
             }
 
@@ -427,7 +451,8 @@ fun ControlPanel(
                                         waitForUpOrCancellation()
                                         onDjEffectChange(null)
                                     }
-                                },
+                                }
+                                .a11yButton("${pad.name}-Effekt, gedrückt halten", stateDesc = if (isActive) "aktiv" else null),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isActive) {
@@ -508,7 +533,16 @@ fun ControlPanel(
                                     )
                                     .combinedClickable(
                                         onClick = { onSelectInstrument(inst.index) },
-                                        onLongClick = { onToggleMute(inst.index) }
+                                        onLongClick = { onToggleMute(inst.index) },
+                                        onLongClickLabel = if (isMuted) "Stumm aufheben" else "Stumm schalten"
+                                    )
+                                    .a11yButton(
+                                        "Aufnahme-Slot ${slotIndex + 1}",
+                                        stateDesc = listOfNotNull(
+                                            if (isSelected) "ausgewählt" else null,
+                                            if (isRecorded) "aufgenommen" else "leer",
+                                            if (isMuted) "stumm" else null
+                                        ).joinToString(", ")
                                     )
                                     .padding(horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -556,18 +590,26 @@ fun ControlPanel(
                                 if (hasActiveNotes && !isMuted) {
                                     Box(
                                         modifier = Modifier
-                                            .size(20.dp)
+                                            .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFFFF5252).copy(alpha = 0.3f))
-                                            .clickable { onClearInstrument(inst.index) },
+                                            .clickable { onClearInstrument(inst.index) }
+                                            .a11yButton("Slot ${slotIndex + 1} leeren"),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = "×",
-                                            color = Color(0xFFFF5252),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFFF5252).copy(alpha = 0.3f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "×",
+                                                color = Color(0xFFFF5252),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -582,7 +624,7 @@ fun ControlPanel(
 
                             Box(
                                 modifier = Modifier
-                                    .width(42.dp)
+                                    .width(48.dp)
                                     .fillMaxHeight()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(recBg)
@@ -593,7 +635,10 @@ fun ControlPanel(
                                         } else {
                                             onRecordSlot(slotIndex)
                                         }
-                                    },
+                                    }
+                                    .a11yButton(
+                                        if (isRecording) "Aufnahme stoppen" else "Slot ${slotIndex + 1} aufnehmen"
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -640,7 +685,15 @@ fun ControlPanel(
                                 .border(if (isSelected) 2.dp else 1.5.dp, borderColor, RoundedCornerShape(12.dp))
                                 .combinedClickable(
                                     onClick = { onSelectInstrument(inst.index) },
-                                    onLongClick = { onToggleMute(inst.index) }
+                                    onLongClick = { onToggleMute(inst.index) },
+                                    onLongClickLabel = if (isMuted) "Stumm aufheben" else "Stumm schalten"
+                                )
+                                .a11yButton(
+                                    inst.name,
+                                    stateDesc = listOfNotNull(
+                                        if (isSelected) "ausgewählt" else null,
+                                        if (isMuted) "stumm" else null
+                                    ).joinToString(", ").ifEmpty { null }
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -671,20 +724,27 @@ fun ControlPanel(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopStart)
-                                        .padding(2.dp)
-                                        .size(14.dp)
+                                        .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(inst.color)
-                                        .clickable { onGeneratePresetPattern(inst.index) },
+                                        .clickable { onGeneratePresetPattern(inst.index) }
+                                        .a11yButton("${inst.name}-Pattern erzeugen"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "+",
-                                        color = Color.Black,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        textAlign = TextAlign.Center
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(inst.color),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "+",
+                                            color = Color.Black,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
 
@@ -692,20 +752,27 @@ fun ControlPanel(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(2.dp)
-                                        .size(14.dp)
+                                        .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFFF5252))
-                                        .clickable { onClearInstrument(inst.index) },
+                                        .clickable { onClearInstrument(inst.index) }
+                                        .a11yButton("${inst.name} leeren"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "×",
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFF5252)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "×",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             } else if (isMuted) {
                                 Text(
@@ -770,6 +837,11 @@ private fun HoldToClearResetPill(
                         isHolding = false
                     }
                 )
+            }
+            .semantics {
+                role = Role.Button
+                contentDescription = "Alles löschen, gedrückt halten"
+                onClick(label = "Alles löschen") { onClearAll(); true }
             },
         contentAlignment = Alignment.Center
     ) {
