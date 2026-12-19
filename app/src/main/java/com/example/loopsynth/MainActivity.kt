@@ -18,6 +18,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -99,6 +109,9 @@ fun LoopSynthApp(
 
     // Selected Instrument (0 = Kick, 1 = Snare, 2 = Hi-Hat, 3 = Bass, 4 = Synth, 5 = Marimba, 6 = Pad, 7..10 = Custom Slots 1..4)
     var selectedInstrument by remember { mutableIntStateOf(0) }
+
+    // Onboarding beim ersten Start
+    var showOnboarding by remember { mutableStateOf(!viewModel.isOnboardingDone()) }
 
     // State für die Anzeige des Sound-Editors (SynthEditorSheet)
     var showSynthEditor by remember { mutableStateOf(false) }
@@ -240,6 +253,34 @@ fun LoopSynthApp(
                 )
             }
 
+            // Leerer Zustand: Hinweis mitten auf der Spielfläche
+            if (uiState.orbs.isEmpty() && !showOnboarding) {
+                Text(
+                    text = "Tippe auf die Fläche, um Töne zu setzen",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 16.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 32.dp)
+                )
+            }
+
+            // Onboarding-Overlay (nur beim ersten Start)
+            if (showOnboarding) {
+                OnboardingOverlay(
+                    onDemo = {
+                        viewModel.setOnboardingDone()
+                        showOnboarding = false
+                        viewModel.generateRandomGroove()
+                        if (!uiState.isPlaying) viewModel.togglePlay()
+                    },
+                    onSkip = {
+                        viewModel.setOnboardingDone()
+                        showOnboarding = false
+                    }
+                )
+            }
+
             // 3. SynthEditorSheet Overlay
             if (showSynthEditor) {
                 val currentInstInfo = (Instruments + CustomInstruments).find { it.index == selectedInstrument }
@@ -286,5 +327,54 @@ fun LoopSynthApp(
 fun LoopSynthAppPreview() {
     com.example.loopsynth.ui.theme.LoopSynthTheme {
         LoopSynthApp()
+    }
+}
+
+@Composable
+private fun OnboardingOverlay(onDemo: () -> Unit, onSkip: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.8f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(24.dp)
+        ) {
+            Text("Willkommen bei LoopSynth", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            listOf(
+                "👆 Tippen setzt einen Ton, Wischen malt eine Linie",
+                "✋ Ton ziehen verschiebt ihn, Doppeltippen löscht ihn",
+                "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen oder ⚡ Effekte",
+                "🔇 Instrument lange drücken schaltet es stumm"
+            ).forEach { Text(it, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp) }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF00E5FF).copy(alpha = 0.3f))
+                        .border(1.5.dp, Color(0xFF00E5FF), RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button, onClick = onDemo)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("▶ Demo-Groove starten", color = Color(0xFF00E5FF), fontWeight = FontWeight.ExtraBold) }
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button, onClick = onSkip)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) { Text("Selbst loslegen", color = Color.White, fontWeight = FontWeight.Bold) }
+            }
+        }
     }
 }

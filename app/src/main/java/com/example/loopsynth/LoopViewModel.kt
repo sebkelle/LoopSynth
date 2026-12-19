@@ -303,6 +303,13 @@ class LoopViewModel(
         _uiState.update { it.copy(activePatch = active) }
     }
 
+    /** Ob das Onboarding bereits gezeigt wurde (false, wenn keine Preferences verfügbar sind). */
+    fun isOnboardingDone(): Boolean = prefs?.getBoolean("onboarding_done", false) ?: true
+
+    fun setOnboardingDone() {
+        prefs?.edit()?.putBoolean("onboarding_done", true)?.apply()
+    }
+
     private fun loadSavedPresetsFromPrefs() {
         val p = prefs ?: return
         val rawPresets = p.getString("saved_presets", null) ?: return
