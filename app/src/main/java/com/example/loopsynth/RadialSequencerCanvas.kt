@@ -177,6 +177,8 @@ fun FlowWaveCanvas(
                 val touchRadiusPx = with(density) { 38.dp.toPx() }
                 val horizontalPaddingPx = with(density) { HorizontalPadding.toPx() }
                 val touchSlopPx = with(density) { 16.dp.toPx() }
+                var lastTapNodeId: String? = null
+                var lastTapTimeMs = 0L
 
                 fun toScreenX(normX: Float): Float {
                     val usableWidth = canvasWidth - 2 * horizontalPaddingPx
@@ -259,10 +261,18 @@ fun FlowWaveCanvas(
 
                             val touchDurationMs = System.currentTimeMillis() - downTimeMs
 
-                            // Tippen auf bestehenden Punkt (< 300ms ohne Ziehen < 16.dp): Löscht zwingend!
+                            // Doppeltippen (2x < 300ms, ohne Ziehen < 16.dp) auf denselben Punkt löscht ihn;
+                            // ein einzelnes Tippen löscht nichts mehr (versehentliches Löschen vermeiden).
                             if (!wasRemovedByEdge && lockedId != null && touchDurationMs < 300L && maxDragDistPx < touchSlopPx) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                currentOnRemoveNode(lockedId)
+                                val nowMs = System.currentTimeMillis()
+                                if (lastTapNodeId == lockedId && nowMs - lastTapTimeMs < 350L) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    currentOnRemoveNode(lockedId)
+                                    lastTapNodeId = null
+                                } else {
+                                    lastTapNodeId = lockedId
+                                    lastTapTimeMs = nowMs
+                                }
                             }
                         } else {
                             // 2. FREIE FLÄCHE: Tippen oder Wischen (Pinsel-Modus)
