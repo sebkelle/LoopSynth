@@ -52,6 +52,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val viewModel: LoopViewModel by viewModels {
@@ -162,35 +163,54 @@ fun LoopSynthApp(
                     .background(Color(0xFF080B12))
             ) {
                 // 1. Spielfeld
-                RadialSequencerCanvas(
-                    orbs = uiState.orbs,
-                    playheadAngle = uiState.playheadAngle,
-                    isPlaying = uiState.isPlaying,
-                    bpm = uiState.bpm,
-                    selectedInstrument = selectedInstrument,
-                    pulseTrigger = pulseTrigger,
-                    kickPulseTimestamp = uiState.kickPulseTimestamp,
-                    mutedInstruments = uiState.mutedInstruments,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    onGestureStart = { viewModel.beginGesture() },
-                    onGestureEnd = { viewModel.endGesture() },
-                    onPaintOrb = { angle, radius -> viewModel.paintOrbAt(angle, radius) },
-                    onAddOrb = { angle, radius, size, inst ->
-                        viewModel.addOrb(angle, radius, size, inst)
-                    },
-                    onMoveOrb = { id, angle, radius ->
-                        viewModel.moveOrb(id, angle, radius)
-                    },
-                    onTapOrb = { id -> viewModel.cycleIntensity(id) },
-                    onDeleteOrb = { id ->
-                        viewModel.removeOrb(id)
-                    },
-                    onUpdateOrbArc = { id, angle, radius, sweep ->
-                        viewModel.updateOrbArc(id, angle, radius, sweep)
+                val patchTranspose = uiState.activePatch.pitchOffsetSemitones.roundToInt()
+                val noteLabels = remember(selectedInstrument, uiState.scaleMode, patchTranspose) {
+                    when (selectedInstrument) {
+                        3 -> Tuning.noteLabels(uiState.scaleMode, patchTranspose - 12) // Bass klingt eine Oktave tiefer
+                        in 4..6 -> Tuning.noteLabels(uiState.scaleMode, patchTranspose)
+                        else -> emptyList()
                     }
-                )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    RadialSequencerCanvas(
+                        orbs = uiState.orbs,
+                        playheadAngle = uiState.playheadAngle,
+                        isPlaying = uiState.isPlaying,
+                        bpm = uiState.bpm,
+                        selectedInstrument = selectedInstrument,
+                        pulseTrigger = pulseTrigger,
+                        kickPulseTimestamp = uiState.kickPulseTimestamp,
+                        mutedInstruments = uiState.mutedInstruments,
+                        noteLabels = noteLabels,
+                        showPlayhead = uiState.playBar == uiState.viewBar,
+                        modifier = Modifier.fillMaxSize(),
+                        onGestureStart = { viewModel.beginGesture() },
+                        onGestureEnd = { viewModel.endGesture() },
+                        onPaintOrb = { angle, radius -> viewModel.paintOrbAt(angle, radius) },
+                        onAddOrb = { angle, radius, size, inst ->
+                            viewModel.addOrb(angle, radius, size, inst)
+                        },
+                        onMoveOrb = { id, angle, radius ->
+                            viewModel.moveOrb(id, angle, radius)
+                        },
+                        onTapOrb = { id -> viewModel.cycleIntensity(id) },
+                        onDeleteOrb = { id ->
+                            viewModel.removeOrb(id)
+                        },
+                        onUpdateOrbArc = { id, angle, radius, sweep ->
+                            viewModel.updateOrbArc(id, angle, radius, sweep)
+                        }
+                    )
+                    if (uiState.bars > 1) {
+                        BarSelector(
+                            bars = uiState.bars,
+                            viewBar = uiState.viewBar,
+                            playBar = if (uiState.isPlaying) uiState.playBar else null,
+                            onSelect = { viewModel.setViewBar(it) },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        )
+                    }
+                }
 
                 // 2. ControlPanel direkt darunter
                 ControlPanel(
@@ -198,6 +218,9 @@ fun LoopSynthApp(
                     selectedInstrument = selectedInstrument,
                     activeDjEffect = uiState.activeDjEffect,
                     onDjEffectChange = { viewModel.setDjEffect(it) },
+                    onScaleModeChange = { viewModel.setScaleMode(it) },
+                    onBarsChange = { viewModel.setBars(it) },
+                    onSwingChange = { viewModel.setSwing(it) },
                     onSelectInstrument = { idx ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         selectedInstrument = idx
@@ -351,7 +374,7 @@ private fun OnboardingOverlay(onDemo: () -> Unit, onSkip: () -> Unit) {
             listOf(
                 "👆 Tippen setzt einen Ton, Wischen malt eine Linie",
                 "✋ Ziehen verschiebt einen Ton, Antippen ändert die Lautstärke, Doppeltippen löscht ihn",
-                "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen oder ⚡ Effekte",
+                "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen ⚡ Effekte und 🎼 Skala, Takte, Swing",
                 "🔇 Instrument lange drücken schaltet es stumm"
             ).forEach { Text(it, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {

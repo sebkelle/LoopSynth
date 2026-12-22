@@ -29,6 +29,7 @@ import kotlin.math.sin
  * @param instrumentType Instrument category index (0 = Kick, 1 = Snare, 2 = Warm Bass, 3 = Cosmic Pluck-Synth, ... 7..10 = Custom Slots 0..3).
  * @param intensity Dynamic volume/intensity multiplier [0.2f..1.0f].
  * @param lastTriggeredTime Timestamp (ms) when this node was last triggered (used for visual vibration effects).
+ * @param bar Takt (0-basiert), in dem der Ton liegt.
  */
 data class LoopNode(
     val id: String = UUID.randomUUID().toString(),
@@ -36,7 +37,8 @@ data class LoopNode(
     val y: Float,
     val instrumentType: Int,
     val intensity: Float = 0.8f,
-    val lastTriggeredTime: Long = 0L
+    val lastTriggeredTime: Long = 0L,
+    val bar: Int = 0
 ) {
     val angle: Float get() = x * 360f
     val radius: Float get() = y
@@ -63,6 +65,10 @@ typealias SoundOrb = LoopNode
  * @param recordingSlotIndex Slot index (0..3) currently actively recording, or null if inactive.
  * @param activePatch Currently active [SynthPatch] configuration for the selected instrument.
  * @param savedPresets List of user-saved named synth patches [Pair(name, patch)].
+ * @param bars Länge des Loops in Takten (1, 2 oder 4).
+ * @param viewBar Angezeigter und bearbeiteter Takt.
+ * @param playBar Gerade gespielter Takt.
+ * @param swing Swing-Stufe (0 = gerade, 1 = leicht, 2 = stark).
  * @param activeDjEffect Currently active DJ performance pad effect (null = Off, 0 = Freeze/Stutter, 1 = Underwater, 2 = Tape-Stop).
  */
 data class LoopUiState(
@@ -80,9 +86,14 @@ data class LoopUiState(
     val recordingSlotIndex: Int? = null,
     val activePatch: SynthPatch = SynthPatch(),
     val savedPresets: List<Pair<String, SynthPatch>> = emptyList(),
-    val activeDjEffect: Int? = null
+    val activeDjEffect: Int? = null,
+    val bars: Int = 1,
+    val viewBar: Int = 0,
+    val playBar: Int = 0,
+    val swing: Int = 0
 ) {
-    val orbs: List<LoopNode> get() = nodes
+    /** Töne des angezeigten Takts. */
+    val orbs: List<LoopNode> get() = nodes.filter { it.bar == viewBar }
     val playheadAngle: Float get() = playheadX * 360f
 }
 
@@ -115,8 +126,10 @@ class LoopViewModel(
     private var pulseJob: Job? = null
 
     // Undo stack keeping up to MAX_UNDO_STEPS snapshots of nodes
-    private val undoStack = ArrayDeque<List<LoopNode>>()
-    private var gestureStartNodes: List<LoopNode>? = null
+    private data class Snapshot(val nodes: List<LoopNode>, val bars: Int)
+
+    private val undoStack = ArrayDeque<Snapshot>()
+    private var gestureStart: Snapshot? = null
     private var wasPlayingBeforeRecord: Boolean = false
     private var isAudioActive: Boolean = false
     private var resumeOnStart: Boolean = false
@@ -154,7 +167,10 @@ class LoopViewModel(
         const val MAX_UNDO_STEPS = 20
 
         /** 10 harmonische Tonstufen (2 Oktaven C-Dur-Pentatonik) */
-        val scaleYLevels = listOf(0.14f, 0.22f, 0.30f, 0.38f, 0.46f, 0.54f, 0.62f, 0.70f, 0.78f, 0.86f)
+        val scaleYLevels = Tuning.Y_LEVELS
+
+        /** Wählbare Loop-Längen in Takten. */
+        val BAR_OPTIONS = listOf(1, 2, 4)
     }
 
     init {
@@ -171,8 +187,8 @@ class LoopViewModel(
         loadPatchesFromPrefs()
         loadSavedPresetsFromPrefs()
 
-        // Erzeuge beim ersten App-Start direkt einen fertigen Zufalls-Beat
-        generateRandomGroove()
+        // Letzten Loop fortsetzen, beim ersten Start direkt einen fertigen Beat erzeugen
+        if (!restoreLoop()) generateRandomGroove()
 
         // Clear initial setup from undo stack so board starts clean
         undoStack.clear()
@@ -196,6 +212,29 @@ class LoopViewModel(
             setIsPlaying(false)
         }
         audioEngine.release()
+        saveLoop()
+    }
+
+    private fun saveLoop() {
+        val state = _uiState.value
+        val loop = SavedLoop(state.nodes, state.bars, state.bpm, state.scaleMode, state.swing, state.mutedInstruments)
+        prefs?.edit()?.putString("current_loop", LoopStorage.encode(loop))?.apply()
+    }
+
+    private fun restoreLoop(): Boolean {
+        val loop = prefs?.getString("current_loop", null)?.let(LoopStorage::decode) ?: return false
+        audioEngine.currentScaleMode = loop.scaleMode
+        _uiState.update {
+            it.copy(
+                nodes = loop.nodes,
+                bars = loop.bars,
+                bpm = loop.bpm,
+                scaleMode = loop.scaleMode,
+                swing = loop.swing,
+                mutedInstruments = loop.mutedInstruments
+            )
+        }
+        return true
     }
 
     private fun resumeAfterRecording() {
@@ -440,40 +479,45 @@ class LoopViewModel(
      * Während einer Geste übernimmt das [endGesture], damit eine Geste genau ein Undo-Schritt ist.
      */
     fun saveUndoSnapshot() {
-        if (gestureStartNodes == null) pushUndo(_uiState.value.nodes)
+        if (gestureStart == null) pushUndo(snapshot())
     }
 
-    private fun pushUndo(nodes: List<LoopNode>) {
+    private fun snapshot() = _uiState.value.let { Snapshot(it.nodes, it.bars) }
+
+    private fun pushUndo(snapshot: Snapshot) {
         if (undoStack.size >= MAX_UNDO_STEPS) {
             undoStack.removeFirst()
         }
-        undoStack.addLast(nodes)
+        undoStack.addLast(snapshot)
         _uiState.update { it.copy(canUndo = true) }
     }
 
     /** Beginn einer Touch-Geste auf dem Spielfeld. */
     fun beginGesture() {
-        gestureStartNodes = _uiState.value.nodes
+        gestureStart = snapshot()
     }
 
     /** Ende einer Touch-Geste: legt nur dann einen Undo-Schritt an, wenn sich Töne geändert haben. */
     fun endGesture() {
-        val before = gestureStartNodes ?: return
-        gestureStartNodes = null
+        val before = gestureStart ?: return
+        gestureStart = null
         fun List<LoopNode>.content() = map { it.copy(lastTriggeredTime = 0L) }
-        if (before.content() != _uiState.value.nodes.content()) pushUndo(before)
+        if (before.nodes.content() != _uiState.value.nodes.content()) pushUndo(before)
     }
 
     /**
      * Stellt den vorherigen Zustand der [LoopNode]-Liste aus dem Undo-Stack wieder her.
      */
     fun undo() {
-        gestureStartNodes = null
+        gestureStart = null
         if (undoStack.isNotEmpty()) {
-            val previousNodes = undoStack.removeLast()
+            val previous = undoStack.removeLast()
             _uiState.update { state ->
                 state.copy(
-                    nodes = previousNodes,
+                    nodes = previous.nodes,
+                    bars = previous.bars,
+                    viewBar = state.viewBar.coerceAtMost(previous.bars - 1),
+                    playBar = state.playBar.coerceAtMost(previous.bars - 1),
                     canUndo = undoStack.isNotEmpty()
                 )
             }
@@ -500,6 +544,41 @@ class LoopViewModel(
         val validMode = mode.coerceIn(0, 2)
         audioEngine.currentScaleMode = validMode
         _uiState.update { it.copy(scaleMode = validMode) }
+    }
+
+    // =========================================================================
+    // Loop-Länge & Swing
+    // =========================================================================
+
+    /**
+     * Ändert die Loop-Länge. Beim Verlängern wird der bisherige Loop in die neuen Takte kopiert,
+     * beim Verkürzen entfallen die hinteren Takte (per Undo wiederherstellbar).
+     */
+    fun setBars(bars: Int) {
+        if (bars !in BAR_OPTIONS || bars == _uiState.value.bars) return
+        saveUndoSnapshot()
+        _uiState.update { state ->
+            val nodes = (0 until bars).flatMap { bar ->
+                val source = state.nodes.filter { it.bar == bar % state.bars }
+                if (bar < state.bars) source
+                else source.map { it.copy(id = UUID.randomUUID().toString(), bar = bar, lastTriggeredTime = 0L) }
+            }
+            state.copy(
+                nodes = nodes,
+                bars = bars,
+                viewBar = state.viewBar.coerceAtMost(bars - 1),
+                playBar = state.playBar.coerceAtMost(bars - 1)
+            )
+        }
+    }
+
+    /** Wählt den angezeigten und bearbeiteten Takt. */
+    fun setViewBar(bar: Int) {
+        _uiState.update { it.copy(viewBar = bar.coerceIn(0, it.bars - 1)) }
+    }
+
+    fun setSwing(swing: Int) {
+        _uiState.update { it.copy(swing = swing.coerceIn(0, 2)) }
     }
 
     // =========================================================================
@@ -650,9 +729,13 @@ class LoopViewModel(
                     rawNewX = stutterAnchorX + stutterOffset
                     newX = (stutterAnchorX + wrappedOffset) % 1.0f
                 } else {
-                    rawNewX = oldX + deltaX
+                    // In der Zeit gleichmäßig, im Raster mit Swing
+                    val rawTime = gridToTime(oldX, state.swing) + deltaX
+                    rawNewX = timeToGrid(rawTime, state.swing)
                     newX = rawNewX % 1.0f
                 }
+                val wrapsBar = state.activeDjEffect != 0 && rawNewX >= 1f
+                val nextBar = (state.playBar + 1) % state.bars
 
                 val nowMs = System.currentTimeMillis()
                 val triggeredIds = mutableSetOf<String>()
@@ -660,6 +743,7 @@ class LoopViewModel(
 
                 state.nodes.forEach { node ->
                     val isCrossed = if (state.activeDjEffect == 0) {
+                        if (node.bar != state.playBar) return@forEach
                         val relNodeX = (node.x - stutterAnchorX + 1.0f) % 1.0f
                         if (relNodeX < 0.0625f) {
                             if (deltaX >= 0.0625f) {
@@ -675,7 +759,7 @@ class LoopViewModel(
                             }
                         } else false
                     } else {
-                        isNodeCrossed(node.x, oldX, rawNewX)
+                        isNodeCrossed(node.x, node.bar, oldX, rawNewX, state.playBar, nextBar)
                     }
 
                     if (isCrossed) {
@@ -701,6 +785,7 @@ class LoopViewModel(
                 _uiState.update { currentState ->
                     currentState.copy(
                         playheadX = newX,
+                        playBar = if (wrapsBar) (currentState.playBar + 1) % currentState.bars else currentState.playBar,
                         // Auf dem aktuellen Stand aufsetzen, damit gleichzeitige Eingaben erhalten bleiben
                         nodes = if (triggeredIds.isEmpty()) {
                             currentState.nodes
@@ -764,8 +849,9 @@ class LoopViewModel(
         val snappedX = snapToGridX(x)
         val targetY = if (instrumentType in 7..10) y.coerceIn(MIN_Y, MAX_Y) else snapToScaleY(y.coerceIn(MIN_Y, MAX_Y))
 
+        val bar = _uiState.value.viewBar
         val existingNode = _uiState.value.nodes.find { node ->
-            node.instrumentType == instrumentType && abs(node.x - snappedX) < 0.001f
+            node.bar == bar && node.instrumentType == instrumentType && abs(node.x - snappedX) < 0.001f
         }
 
         return if (existingNode != null) {
@@ -784,7 +870,8 @@ class LoopViewModel(
                 x = snappedX,
                 y = targetY,
                 instrumentType = instrumentType,
-                intensity = intensity.coerceIn(MIN_INTENSITY, MAX_INTENSITY)
+                intensity = intensity.coerceIn(MIN_INTENSITY, MAX_INTENSITY),
+                bar = bar
             )
             _uiState.update { state ->
                 state.copy(nodes = state.nodes + node)
@@ -813,8 +900,9 @@ class LoopViewModel(
             snapToScaleY(rawY.coerceIn(MIN_Y, MAX_Y))
         }
 
+        val bar = _uiState.value.viewBar
         val existingNode = _uiState.value.nodes.find { node ->
-            node.instrumentType == instrumentType && abs(node.x - snappedX) < 0.001f
+            node.bar == bar && node.instrumentType == instrumentType && abs(node.x - snappedX) < 0.001f
         }
 
         val isMuted = _uiState.value.mutedInstruments.contains(instrumentType)
@@ -842,7 +930,8 @@ class LoopViewModel(
                 x = snappedX,
                 y = targetY,
                 instrumentType = instrumentType,
-                intensity = 0.8f
+                intensity = 0.8f,
+                bar = bar
             )
             _uiState.update { state ->
                 state.copy(nodes = state.nodes + node)
@@ -886,6 +975,7 @@ class LoopViewModel(
 
         val hasCollision = currentState.nodes.any { node ->
             node.id != id &&
+            node.bar == targetNode.bar &&
             node.instrumentType == targetNode.instrumentType &&
             abs(node.x - snappedX) < 0.001f
         }
@@ -941,9 +1031,10 @@ class LoopViewModel(
     fun generatePresetPattern(instrumentType: Int, count: Int = 4) {
         saveUndoSnapshot()
 
+        val bar = _uiState.value.viewBar
         if (count <= 0) {
             _uiState.update { state ->
-                state.copy(nodes = state.nodes.filter { it.instrumentType != instrumentType })
+                state.copy(nodes = state.nodes.filter { it.instrumentType != instrumentType || it.bar != bar })
             }
             return
         }
@@ -1000,168 +1091,38 @@ class LoopViewModel(
                 x = stepX,
                 y = if (instrumentType in 7..10) 0.5f else snapToScaleY(melodicY),
                 instrumentType = instrumentType,
-                intensity = 0.8f
+                intensity = 0.8f,
+                bar = bar
             )
         }
 
         _uiState.update { state ->
-            val remainingNodes = state.nodes.filter { it.instrumentType != instrumentType }
+            val remainingNodes = state.nodes.filter { it.instrumentType != instrumentType || it.bar != bar }
             state.copy(nodes = remainingNodes + newNodes)
         }
     }
 
     /**
-     * Erzeugt auf Knopfdruck einen komplett neuen, musikalisch stimmigen und abwechslungsreichen Beat.
-     * Speichert zu Beginn einen Undo-Snapshot.
+     * Ersetzt den Loop durch einen neuen Groove in der gewählten Skala und Länge (siehe [Groove]).
      */
     fun generateRandomGroove() {
         saveUndoSnapshot()
-
-        // 1. Straffes Drum-Groove-Fundament (16 Steps 0..15)
-        // Kick (instrumentType = 0, y = 0.86f)
-        val kickPatterns = listOf(
-            listOf(0, 4, 8, 12),
-            listOf(0, 3, 8, 11),
-            listOf(0, 6, 8, 12)
-        )
-        val kickSteps = kickPatterns.random()
-        val kickNodes = kickSteps.map { step ->
-            LoopNode(
-                x = step / 16f,
-                y = 0.86f,
-                instrumentType = 0,
-                intensity = 0.9f
-            )
-        }
-
-        // Snare (instrumentType = 1, y = 0.78f)
-        val snareSteps = mutableListOf(4, 12)
-        if (kotlin.random.Random.nextBoolean()) {
-            snareSteps.add(14)
-        }
-        val snareNodes = snareSteps.map { step ->
-            LoopNode(
-                x = step / 16f,
-                y = 0.78f,
-                instrumentType = 1,
-                intensity = if (step == 14) 0.65f else 0.85f
-            )
-        }
-
-        // Hi-Hat (instrumentType = 2, y = 0.22f)
-        val hiHatPatterns = listOf(
-            listOf(2, 6, 10, 14),             // Treibende Offbeats
-            listOf(0, 2, 4, 6, 8, 10, 12, 14) // Glatte 8tel
-        )
-        val hiHatSteps = hiHatPatterns.random()
-        val hiHatNodes = hiHatSteps.map { step ->
-            LoopNode(
-                x = step / 16f,
-                y = 0.22f,
-                instrumentType = 2,
-                intensity = 0.75f
-            )
-        }
-
-        // 2. Druckvoller, tighter Bass (instrumentType = 3)
-        val bassSteps = kickSteps.toMutableList()
-        if (kotlin.random.Random.nextBoolean() && !bassSteps.contains(14)) {
-            bassSteps.add(14)
-        }
-        bassSteps.sort()
-
-        val firstHalfBassY = listOf(scaleYLevels[9], scaleYLevels[7]).random()
-        val secondHalfBassY = listOf(scaleYLevels[6], scaleYLevels[5]).random()
-
-        val bassNodes = bassSteps.map { step ->
-            val yVal = if (step < 8) firstHalfBassY else secondHalfBassY
-            LoopNode(
-                x = step / 16f,
-                y = snapToScaleY(yVal),
-                instrumentType = 3,
-                intensity = 0.85f
-            )
-        }
-
-        // 3. Eingängige "Frage & Antwort"-Melodie (instrumentType zufällig 4 [Pluck] oder 5 [Marimba])
-        val melodyInstrument = listOf(4, 5).random()
-        val motifPatterns = listOf(
-            listOf(0, 2, 4, 6),
-            listOf(0, 3, 6),
-            listOf(0, 2, 5),
-            listOf(0, 3, 5, 6)
-        )
-        val motifStepsFirstHalf = motifPatterns.random()
-
-        // Melodie-Tonhöhen für die erste Takthälfte
-        val firstHalfPitches = mutableListOf<Int>()
-        var currentPitchIndex = listOf(4, 2).random()
-        firstHalfPitches.add(currentPitchIndex)
-
-        repeat(motifStepsFirstHalf.size - 1) {
-            val stepChange = listOf(-2, -1, 1, 2).random()
-            currentPitchIndex = (currentPitchIndex + stepChange).coerceIn(0, 6)
-            firstHalfPitches.add(currentPitchIndex)
-        }
-
-        // Kopie für die zweite Takthälfte (Step + 8) mit verändertem letzten Ton
-        val secondHalfPitches = firstHalfPitches.toMutableList()
-        val lastPitch = firstHalfPitches.last()
-        var newLastPitch = (lastPitch + listOf(-2, -1, 1, 2).random()).coerceIn(0, 6)
-        if (newLastPitch == lastPitch) {
-            newLastPitch = if (lastPitch > 2) lastPitch - 1 else lastPitch + 1
-        }
-        secondHalfPitches[secondHalfPitches.lastIndex] = newLastPitch
-
-        val melodyNodes = mutableListOf<LoopNode>()
-
-        // Erste Takthälfte (Frage)
-        motifStepsFirstHalf.forEachIndexed { index, step ->
-            melodyNodes.add(
-                LoopNode(
-                    x = step / 16f,
-                    y = snapToScaleY(scaleYLevels[firstHalfPitches[index]]),
-                    instrumentType = melodyInstrument,
-                    intensity = 0.8f
-                )
-            )
-        }
-
-        // Zweite Takthälfte (Antwort)
-        motifStepsFirstHalf.forEachIndexed { index, step ->
-            melodyNodes.add(
-                LoopNode(
-                    x = (step + 8) / 16f,
-                    y = snapToScaleY(scaleYLevels[secondHalfPitches[index]]),
-                    instrumentType = melodyInstrument,
-                    intensity = 0.8f
-                )
-            )
-        }
-
-        // 4. Frischer Vibe: ScaleMode zufällig & Muted Instruments leeren
-        val randomScaleMode = kotlin.random.Random.nextInt(3)
-        audioEngine.currentScaleMode = randomScaleMode
-
-        val allNodes = kickNodes + snareNodes + hiHatNodes + bassNodes + melodyNodes
-
         _uiState.update { state ->
             state.copy(
-                nodes = allNodes,
-                scaleMode = randomScaleMode,
+                nodes = Groove.generate(state.scaleMode, state.bars),
                 mutedInstruments = emptySet()
             )
         }
     }
 
     /**
-     * Clears all nodes for a specific instrument line.
+     * Clears all nodes for a specific instrument line in the visible bar.
      * Speichert vorher einen Undo-Snapshot.
      */
     fun clearInstrument(instrumentType: Int) {
         saveUndoSnapshot()
         _uiState.update { state ->
-            state.copy(nodes = state.nodes.filter { it.instrumentType != instrumentType })
+            state.copy(nodes = state.nodes.filter { it.instrumentType != instrumentType || it.bar != state.viewBar })
         }
     }
 

@@ -30,8 +30,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -68,9 +73,7 @@ private val CanvasBackgroundColor = Color(0xFF080B12)
 /**
  * Die 10 harmonischen Tonstufen von 0.14f (oben = Melodie/Treble) bis 0.86f (unten = Bass)
  */
-private val PitchLevels = listOf(
-    0.14f, 0.22f, 0.30f, 0.38f, 0.46f, 0.54f, 0.62f, 0.70f, 0.78f, 0.86f
-)
+private val PitchLevels = Tuning.Y_LEVELS
 
 /**
  * Dezente Neon-Farbnuancen für die Ton-Saiten (Tonhöhen-Orientierung):
@@ -131,6 +134,8 @@ internal fun findHitNode(
  * @param onRemoveNode Callback beim Löschen eines Knotens.
  * @param onTapNode Callback beim einfachen Antippen eines Knotens (Lautstärke).
  * @param onGestureEnd Callback nach Ende jeder Geste (für Undo).
+ * @param noteLabels Notennamen der Tonlinien von oben nach unten (leer = nur Punkte).
+ * @param showPlayhead Ob der gerade gespielte Takt angezeigt wird.
  */
 @Composable
 fun FlowWaveCanvas(
@@ -149,7 +154,9 @@ fun FlowWaveCanvas(
     onMoveNode: (id: String, newX: Float, newY: Float) -> Unit = { _, _, _ -> },
     onRemoveNode: (id: String) -> Unit = {},
     onTapNode: (id: String) -> Unit = {},
-    onGestureEnd: () -> Unit = {}
+    onGestureEnd: () -> Unit = {},
+    noteLabels: List<String> = emptyList(),
+    showPlayhead: Boolean = true
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -166,6 +173,11 @@ fun FlowWaveCanvas(
     val playheadXState by rememberUpdatedState(playheadX)
     val kickPulseTimestampState by rememberUpdatedState(kickPulseTimestamp)
     val mutedInstrumentsState by rememberUpdatedState(mutedInstruments)
+
+    val textMeasurer = rememberTextMeasurer()
+    val labelLayouts = remember(noteLabels, textMeasurer, density) {
+        noteLabels.map { textMeasurer.measure(it, TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold)) }
+    }
 
     var canvasWidth by remember { mutableFloatStateOf(0f) }
     var canvasHeight by remember { mutableFloatStateOf(0f) }
@@ -407,8 +419,8 @@ fun FlowWaveCanvas(
             drawRect(brush = pitchBgGradient, size = Size(w, h))
 
             // A. Hintergrund-Gitter (Subtile Hilfslinien)
-            val gridColor = Color(0xFF131A2B)
-            val subGridColor = Color(0xFF0F1422)
+            val gridColor = Color(0xFF34435F)
+            val subGridColor = Color(0xFF182033)
 
             // Vertikale Takt-Linien (16th Grid)
             for (i in 0..16) {
@@ -437,6 +449,7 @@ fun FlowWaveCanvas(
                 )
 
                 // Subtiler Tonhöhen-Indikatorpunkt links
+                if (labelLayouts.isNotEmpty()) return@forEachIndexed
                 val markerRadius = if (index == 0 || index == 9) 4.dp.toPx() else 2.5.dp.toPx()
                 val markerAlpha = if (index == 0 || index == 9) 0.8f else 0.45f
                 drawCircle(
@@ -470,7 +483,7 @@ fun FlowWaveCanvas(
             val trailWidthPx = 48.dp.toPx()
             val trailStartX = (playheadPx - trailWidthPx).coerceAtLeast(0f)
 
-            if (playheadPx > trailStartX) {
+            if (showPlayhead && playheadPx > trailStartX) {
                 val cometTrailBrush = Brush.horizontalGradient(
                     colors = listOf(
                         Color(0x0000E5FF),
@@ -491,9 +504,11 @@ fun FlowWaveCanvas(
             // D. Linien mit Punkten (Bezier-Kurven & Punkt-Animationen)
             val currentMuted = mutedInstrumentsState
 
-            for (instIndex in InstrumentNeonColors.indices) {
+            // Gewählte Spur zuletzt zeichnen, damit sie oben liegt
+            for (instIndex in InstrumentNeonColors.indices.sortedBy { it == selectedInstrument }) {
                 val instColor = InstrumentNeonColors[instIndex]
                 val isMuted = currentMuted.contains(instIndex)
+                val focus = if (instIndex == selectedInstrument) 1f else 0.45f
                 val instrumentNodes = currentNodes.filter { it.instrumentType == instIndex }
                 val sorted = instrumentNodes.sortedBy { it.x }
 
@@ -533,7 +548,7 @@ fun FlowWaveCanvas(
                     path.cubicTo(c1x, c1y, c2x, c2y, p2.x, p2.y)
                 }
 
-                val lineAlphaMult = if (isMuted) 0.25f else 1.0f
+                val lineAlphaMult = if (isMuted) 0.25f else focus
                 val strokeEffect = if (isMuted) PathEffect.dashPathEffect(floatArrayOf(14f, 14f)) else null
 
                 // 1. Äußerer weicher Schein (dauerhaft schlank: width = 8.dp, alpha = 0.25f)
@@ -604,8 +619,8 @@ fun FlowWaveCanvas(
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    instColor.copy(alpha = if (isTouched || progress < 1f) 0.85f else 0.5f),
-                                    instColor.copy(alpha = 0.2f),
+                                    instColor.copy(alpha = if (isTouched || progress < 1f) 0.85f else 0.5f * focus),
+                                    instColor.copy(alpha = 0.2f * focus),
                                     Color.Transparent
                                 ),
                                 center = pt,
@@ -618,14 +633,14 @@ fun FlowWaveCanvas(
 
                     // Farblicher Knoten-Kern
                     drawCircle(
-                        color = if (isMuted) instColor.copy(alpha = 0.5f) else instColor,
+                        color = instColor.copy(alpha = if (isMuted) 0.5f else maxOf(focus, 0.75f)),
                         radius = coreRadius,
                         center = pt
                     )
 
                     // Helligkeits-Zentrum (Weißer Punkt)
                     drawCircle(
-                        color = if (isMuted) Color.White.copy(alpha = 0.6f) else Color.White,
+                        color = Color.White.copy(alpha = if (isMuted) 0.6f else maxOf(focus, 0.75f)),
                         radius = innerWhiteRadius,
                         center = pt
                     )
@@ -645,6 +660,19 @@ fun FlowWaveCanvas(
                     }
                 }
             }
+
+            // Notennamen über den Linien, damit sie lesbar bleiben
+            labelLayouts.forEachIndexed { index, layout ->
+                val topLeft = Offset(4.dp.toPx(), PitchLevels[index] * h - layout.size.height / 2f)
+                drawRect(
+                    color = CanvasBackgroundColor.copy(alpha = 0.75f),
+                    topLeft = topLeft,
+                    size = Size(layout.size.width.toFloat(), layout.size.height.toFloat())
+                )
+                drawText(layout, color = PitchStringColors[index], topLeft = topLeft)
+            }
+
+            if (!showPlayhead) return@Canvas
 
             // F. Vertikale Playhead-Wiedergabelinie (Kometen-Kopf)
             val playheadGlowBrush = Brush.verticalGradient(
@@ -699,7 +727,9 @@ fun RadialSequencerCanvas(
     onTapOrb: (id: String) -> Unit = {},
     onGestureEnd: () -> Unit = {},
     onDeleteOrb: (id: String) -> Unit = {},
-    onUpdateOrbArc: (id: String, angle: Float, radius: Float, sweep: Float) -> Unit = { _, _, _, _ -> }
+    onUpdateOrbArc: (id: String, angle: Float, radius: Float, sweep: Float) -> Unit = { _, _, _, _ -> },
+    noteLabels: List<String> = emptyList(),
+    showPlayhead: Boolean = true
 ) {
     val normPlayheadX = (playheadAngle / 360f) % 1.0f
 
@@ -741,7 +771,9 @@ fun RadialSequencerCanvas(
             onDeleteOrb(id)
         },
         onTapNode = onTapOrb,
-        onGestureEnd = onGestureEnd
+        onGestureEnd = onGestureEnd,
+        noteLabels = noteLabels,
+        showPlayhead = showPlayhead
     )
 }
 

@@ -49,4 +49,30 @@ class EditingTest {
         assertEquals(other, hit(0.08f))
         assertNull(hit(0.04f))
     }
+
+    @Test
+    fun extendingCopiesTheLoopAndUndoRestoresLength() {
+        val vm = viewModel()
+        val before = vm.uiState.value.nodes
+        vm.setBars(2)
+        val state = vm.uiState.value
+        assertEquals(before.size * 2, state.nodes.size)
+        assertEquals(state.nodes.size, state.nodes.map { it.id }.toSet().size)
+        vm.undo()
+        assertEquals(1, vm.uiState.value.bars)
+        assertEquals(before, vm.uiState.value.nodes)
+    }
+
+    @Test
+    fun editsOnlyAffectTheVisibleBar() {
+        val vm = viewModel()
+        vm.clearAll()
+        vm.setBars(2)
+        vm.paintNodeAt(0f, 0.46f)
+        vm.setViewBar(1)
+        vm.paintNodeAt(0f, 0.46f)
+        assertEquals(listOf(0, 1), vm.uiState.value.nodes.map { it.bar })
+        vm.clearInstrument(0)
+        assertEquals(0, vm.uiState.value.nodes.single().bar)
+    }
 }

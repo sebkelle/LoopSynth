@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -145,16 +146,17 @@ fun ControlPanel(
     onClearInstrument: (Int) -> Unit = {},
     onOpenSynthEditor: () -> Unit = {},
     activeDjEffect: Int? = uiState.activeDjEffect,
-    onDjEffectChange: (Int?) -> Unit = {}
+    onDjEffectChange: (Int?) -> Unit = {},
+    onScaleModeChange: (Int) -> Unit = {},
+    onBarsChange: (Int) -> Unit = {},
+    onSwingChange: (Int) -> Unit = {}
 ) {
-    // Standardmäßig sind die Instrumente aktiv (Mikrofon-Slots sind anfangs leer)
-    var isCustomMode by remember { mutableStateOf(false) }
-    // Modus für die 3 großen DJ Performance-Pads
-    var isFxMode by remember { mutableStateOf(false) }
+    // 0 = Instrumente, 1 = Mikrofon-Slots, 2 = DJ-Pads, 3 = Musik (Skala, Takte, Swing)
+    var selectedTab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(selectedInstrument) {
         if (selectedInstrument in 7..10) {
-            isCustomMode = true
+            if (selectedTab == 0) selectedTab = 1
         }
     }
 
@@ -260,32 +262,29 @@ fun ControlPanel(
                         .border(1.5.dp, Color(0xFF2A364F), RoundedCornerShape(14.dp))
                 ) {
                     val tabs = listOf(
-                        Triple("🎹 Inst.", Color(0xFF00E5FF), "Instrumente"),
-                        Triple("🎙️ Töne", Color(0xFFAEEA00), "Meine Töne"),
-                        Triple("⚡ FX", Color(0xFFFFD54F), "Effekt-Pads")
+                        Triple("🎹" to "Inst.", Color(0xFF00E5FF), "Instrumente"),
+                        Triple("🎙️" to "Töne", Color(0xFFAEEA00), "Meine Töne"),
+                        Triple("⚡" to "FX", Color(0xFFFFD54F), "Effekt-Pads"),
+                        Triple("🎼" to "Musik", Color(0xFFB388FF), "Skala, Takte und Swing")
                     )
                     tabs.forEachIndexed { i, (label, accent, desc) ->
-                        val selected = when (i) {
-                            0 -> !isCustomMode && !isFxMode
-                            1 -> isCustomMode && !isFxMode
-                            else -> isFxMode
-                        }
+                        val selected = selectedTab == i
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .widthIn(min = 60.dp)
+                                .widthIn(min = 48.dp)
                                 .background(if (selected) accent.copy(alpha = 0.3f) else Color.Transparent)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    isFxMode = (i == 2)
-                                    isCustomMode = (i == 1)
+                                    selectedTab = i
                                 }
                                 .a11yButton(desc, stateDesc = if (selected) "ausgewählt" else null)
                                 .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = label,
+                                // Nur der aktive Tab zeigt Text, damit der Tempo-Regler Platz behält
+                                text = if (selected) "${label.first} ${label.second}" else label.first,
                                 color = if (selected) accent else Color.White.copy(alpha = 0.7f),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -381,7 +380,9 @@ fun ControlPanel(
             }
 
             // Untere Zeile (DJ Performance Pads ODER Sound-Auswahl)
-            if (isFxMode) {
+            if (selectedTab == 3) {
+                MusicSettingsRow(uiState, onScaleModeChange, onBarsChange, onSwingChange)
+            } else if (selectedTab == 2) {
                 // 3 große DJ-Performance-Pads (gleichmäßig über die volle Breite verteilt, mind. 52.dp hoch)
                 Row(
                     modifier = Modifier
@@ -457,7 +458,7 @@ fun ControlPanel(
                         }
                     }
                 }
-            } else if (isCustomMode) {
+            } else if (selectedTab == 1) {
                 // 4 Custom-Mikrofon-Slots (🎙️ 1 bis 🎙️ 4)
                 Row(
                     modifier = Modifier
@@ -472,7 +473,7 @@ fun ControlPanel(
                         val isMuted = uiState.mutedInstruments.contains(inst.index)
                         val isRecording = (uiState.recordingSlotIndex == slotIndex)
                         val isRecorded = uiState.recordedCustomSlots.contains(slotIndex)
-                        val hasActiveNotes = uiState.nodes.any { it.instrumentType == inst.index }
+                        val hasActiveNotes = uiState.orbs.any { it.instrumentType == inst.index }
 
                         val bg = when {
                             isMuted -> Color(0xFF121620).copy(alpha = 0.6f)
@@ -638,7 +639,7 @@ fun ControlPanel(
                     Instruments.forEach { inst ->
                         val isSelected = (selectedInstrument == inst.index)
                         val isMuted = uiState.mutedInstruments.contains(inst.index)
-                        val hasActiveNotes = uiState.nodes.any { it.instrumentType == inst.index }
+                        val hasActiveNotes = uiState.orbs.any { it.instrumentType == inst.index }
 
                         val bg = when {
                             isMuted -> Color(0xFF121620).copy(alpha = 0.6f)
@@ -761,6 +762,107 @@ fun ControlPanel(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Skala, Loop-Länge und Swing als drei Auswahlgruppen. */
+@Composable
+private fun MusicSettingsRow(
+    uiState: LoopUiState,
+    onScaleModeChange: (Int) -> Unit,
+    onBarsChange: (Int) -> Unit,
+    onSwingChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        ChoiceGroup("Skala", Tuning.SCALE_NAMES, uiState.scaleMode, Color(0xFFB388FF), Modifier.weight(1f), onScaleModeChange)
+        ChoiceGroup(
+            title = "Takte",
+            options = LoopViewModel.BAR_OPTIONS.map { it.toString() },
+            selectedIndex = LoopViewModel.BAR_OPTIONS.indexOf(uiState.bars),
+            accent = Color(0xFF00E5FF),
+            modifier = Modifier.weight(1f)
+        ) { onBarsChange(LoopViewModel.BAR_OPTIONS[it]) }
+        ChoiceGroup("Swing", listOf("Aus", "Leicht", "Stark"), uiState.swing, Color(0xFFFFD740), Modifier.weight(1f), onSwingChange)
+    }
+}
+
+@Composable
+private fun ChoiceGroup(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(text = title, color = accent, fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.5.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+        ) {
+            options.forEachIndexed { i, option ->
+                val selected = i == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(if (selected) accent.copy(alpha = 0.35f) else Color.Transparent)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSelect(i)
+                        }
+                        .a11yButton("$title $option", stateDesc = if (selected) "ausgewählt" else null),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = option,
+                        color = if (selected) Color.White else Color.White.copy(alpha = 0.7f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Takt-Auswahl am rechten Rand des Spielfelds; der gerade gespielte Takt ist gefüllt. */
+@Composable
+fun BarSelector(
+    bars: Int,
+    viewBar: Int,
+    playBar: Int?,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = Color(0xFF00E5FF)
+    Column(modifier = modifier.width(34.dp)) {
+        repeat(bars) { bar ->
+            val selected = bar == viewBar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (bar == playBar) accent.copy(alpha = 0.4f) else Color(0xE60D111A))
+                    .border(if (selected) 2.dp else 1.dp, if (selected) Color.White else accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                    .clickable { onSelect(bar) }
+                    .a11yButton("Takt ${bar + 1}", stateDesc = if (selected) "ausgewählt" else null),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("${bar + 1}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
     }
