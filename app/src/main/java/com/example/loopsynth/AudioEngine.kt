@@ -72,35 +72,6 @@ class AudioEngine(filesDir: File? = null) {
         private const val SAMPLE_RATE = 44100
         private const val BUFFER_SIZE_SAMPLES = 1024
         private const val TWO_PI = (2.0 * PI).toFloat()
-        private const val BASE_FREQ_C3 = 130.81f
-
-        // Semitone steps for 3 scale modes (10 steps over 2 octaves)
-        private val SCALE_SEMITONES = arrayOf(
-            intArrayOf(0, 2, 4, 7, 9, 12, 14, 16, 19, 21),
-            intArrayOf(0, 3, 5, 7, 10, 12, 15, 17, 19, 22),
-            intArrayOf(0, 2, 3, 7, 8, 12, 14, 15, 19, 20),
-        )
-
-        // Precalculate scale frequency arrays based on C3 (130.81 Hz)
-        private val SCALES = SCALE_SEMITONES.map { semitones ->
-            FloatArray(semitones.size) { i ->
-                (BASE_FREQ_C3 * 2.0.pow(semitones[i] / 12.0)).toFloat()
-            }
-        }
-
-        /**
-         * Interpolates continuously over the chosen scale mode array
-         * mapping normalizedPitch (0.0f..1.0f) across 10 scale steps (2 octaves).
-         */
-        private fun interpolateScale(scaleMode: Int, normalizedPitch: Float): Float {
-            val mode = scaleMode.coerceIn(0, 2)
-            val scale = SCALES[mode]
-            val clamped = normalizedPitch.coerceIn(0.0f, 1.0f)
-            val scaledIndex = clamped * (scale.size - 1)
-            val index = scaledIndex.toInt().coerceIn(0, scale.size - 2)
-            val fraction = scaledIndex - index
-            return scale[index] + (fraction * (scale[index + 1] - scale[index]))
-        }
     }
 
     // DSP patch settings array for instruments 0..10
@@ -884,7 +855,7 @@ class AudioEngine(filesDir: File? = null) {
         private val pitchFactor = 2.0f.pow(patch.pitchOffsetSemitones / 12.0f)
         private val lenMult = patch.lengthMultiplier.coerceIn(0.3f, 2.5f)
 
-        private val baseFreq = (interpolateScale(scaleMode, normalizedPitch) / 2.0f) * pitchFactor
+        private val baseFreq = (Tuning.frequency(scaleMode, normalizedPitch) / 2.0f) * pitchFactor
 
         private var phase = 0.0f
         private var lpOutput = 0.0f
@@ -941,7 +912,7 @@ class AudioEngine(filesDir: File? = null) {
         private val pitchFactor = 2.0f.pow(patch.pitchOffsetSemitones / 12.0f)
         private val lenMult = patch.lengthMultiplier.coerceIn(0.3f, 2.5f)
 
-        private val fundamentalFreq = interpolateScale(scaleMode, normalizedPitch) * pitchFactor
+        private val fundamentalFreq = Tuning.frequency(scaleMode, normalizedPitch) * pitchFactor
         private val detunedFreq = fundamentalFreq * 1.004f
 
         private var phase1 = 0.0f
@@ -1018,7 +989,7 @@ class AudioEngine(filesDir: File? = null) {
         private val pitchFactor = 2.0f.pow(patch.pitchOffsetSemitones / 12.0f)
         private val lenMult = patch.lengthMultiplier.coerceIn(0.3f, 2.5f)
 
-        private val baseFreq = interpolateScale(scaleMode, normalizedPitch) * pitchFactor
+        private val baseFreq = Tuning.frequency(scaleMode, normalizedPitch) * pitchFactor
 
         private var phase1 = 0.0f
         private var phase4 = 0.0f
@@ -1073,7 +1044,7 @@ class AudioEngine(filesDir: File? = null) {
         private val pitchFactor = 2.0f.pow(patch.pitchOffsetSemitones / 12.0f)
         private val lenMult = patch.lengthMultiplier.coerceIn(0.3f, 2.5f)
 
-        private val baseFreq = interpolateScale(scaleMode, normalizedPitch) * pitchFactor
+        private val baseFreq = Tuning.frequency(scaleMode, normalizedPitch) * pitchFactor
         private val detunedFreq = baseFreq * 1.005f + 0.4f
 
         private var phase1 = 0.0f
