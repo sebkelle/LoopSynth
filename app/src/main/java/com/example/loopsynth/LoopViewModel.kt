@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.round
@@ -134,10 +135,15 @@ class LoopViewModel(
     private var isAudioActive: Boolean = false
     private var resumeOnStart: Boolean = false
 
-    // DJ Performance Pad internal variables
-    private var stutterAnchorX: Float = 0f
-    private var stutterOffset: Float = 0f
-    private var tapeFactor: Float = 1.0f
+    /** Läuft ausschließlich im Audio-Thread (siehe [renderSequencer]). */
+    private val sequencer = Sequencer(AudioEngine.SAMPLE_RATE)
+
+    /** Vom Audio-Thread vorausberechnet; die Anzeige übernimmt sie, sobald [frame] zu hören ist. */
+    private class PlayheadMark(val frame: Long, val bar: Int, val x: Float)
+    private class NoteMark(val frame: Long, val nodeId: String, val isKick: Boolean)
+
+    private val playheadMarks = ConcurrentLinkedQueue<PlayheadMark>()
+    private val noteMarks = ConcurrentLinkedQueue<NoteMark>()
 
     private val prefs: SharedPreferences? by lazy {
         try {
@@ -184,6 +190,8 @@ class LoopViewModel(
             // Unattached application context in fallback constructor
         }
 
+        audioEngine.onRenderBlock = ::renderSequencer
+
         loadPatchesFromPrefs()
         loadSavedPresetsFromPrefs()
 
@@ -212,6 +220,9 @@ class LoopViewModel(
             setIsPlaying(false)
         }
         audioEngine.release()
+        // Die Frame-Zählung beginnt beim nächsten Start neu
+        playheadMarks.clear()
+        noteMarks.clear()
         saveLoop()
     }
 
@@ -254,15 +265,8 @@ class LoopViewModel(
      */
     fun setDjEffect(effectIndex: Int?) {
         val validEffect = if (effectIndex in 0..2) effectIndex else null
-        val previousEffect = _uiState.value.activeDjEffect
-
-        if (validEffect == 0 && previousEffect != 0) {
-            stutterAnchorX = _uiState.value.playheadX
-            stutterOffset = 0f
-        }
 
         if (validEffect != 2) {
-            tapeFactor = 1.0f
             audioEngine.masterTapePitchFactor = 1.0f
         }
 
@@ -671,10 +675,7 @@ class LoopViewModel(
         _uiState.update { it.copy(isPlaying = playing) }
 
         if (playing) {
-            startPlayheadLoop()
-        } else {
-            playheadJob?.cancel()
-            playheadJob = null
+            startPlayheadDisplay()
         }
     }
 
@@ -687,118 +688,68 @@ class LoopViewModel(
         _uiState.update { it.copy(bpm = newBpm) }
     }
 
+    /** Audio-Thread: startet die Töne des nächsten Blocks samplegenau und merkt sie für die Anzeige vor. */
+    private fun renderSequencer(startFrame: Long, frames: Int) {
+        val state = _uiState.value
+        if (!state.isPlaying) return
+        sequencer.advance(state, frames) { node, offset ->
+            audioEngine.triggerSound(
+                instrumentType = node.instrumentType,
+                normalizedPitch = (1f - node.y).coerceIn(0f, 1f),
+                intensity = node.intensity,
+                frameOffset = offset
+            )
+            noteMarks.add(NoteMark(startFrame + offset, node.id, node.instrumentType == 0))
+        }
+        audioEngine.masterTapePitchFactor = sequencer.tapeFactor
+        playheadMarks.add(PlayheadMark(startFrame + frames, sequencer.bar, sequencer.x))
+    }
+
     /**
-     * Smooth coroutine loop advancing playheadX from 0f to 1f based on BPM.
-     * Triggers audio whenever the playhead crosses an unmuted [LoopNode]'s x-position.
-     * Supports live DJ performance effects (0 = Freeze/Stutter, 1 = Unterwasser, 2 = Tape-Stop).
+     * Führt Playhead und Ton-Animationen dem hörbaren Klang nach. Läuft nach dem Pausieren weiter,
+     * bis die bereits gepufferten Töne verklungen sind.
      */
-    private fun startPlayheadLoop() {
+    private fun startPlayheadDisplay() {
         playheadJob?.cancel()
         playheadJob = viewModelScope.launch(Dispatchers.Default) {
-            var lastNanos = System.nanoTime()
+            while (isActive && (_uiState.value.isPlaying || playheadMarks.isNotEmpty())) {
+                val heard = audioEngine.playedFrames()
 
-            while (isActive && _uiState.value.isPlaying) {
-                val nowNanos = System.nanoTime()
-                // Nach einem Hänger nicht viele Töne auf einmal nachholen
-                val deltaSec = ((nowNanos - lastNanos) / 1_000_000_000f).coerceAtMost(0.1f)
-                lastNanos = nowNanos
-
-                val state = _uiState.value
-
-                // 1. Tape-Stop handling (Effect 2)
-                if (state.activeDjEffect == 2) {
-                    val decayRate = (1.0f - 0.15f) / 0.6f // Reduce from 1.0f to 0.15f over ~600ms
-                    tapeFactor = (tapeFactor - deltaSec * decayRate).coerceAtLeast(0.15f)
-                } else {
-                    tapeFactor = 1.0f
+                var position: PlayheadMark? = null
+                while (true) {
+                    val mark = playheadMarks.peek()?.takeIf { it.frame <= heard } ?: break
+                    playheadMarks.poll()
+                    position = mark
                 }
-                audioEngine.masterTapePitchFactor = tapeFactor
-
-                // 2. Calculate playhead speed per second
-                val speedPerSec = (state.bpm / 240f) * tapeFactor
-                val deltaX = speedPerSec * deltaSec
-
-                val oldX = state.playheadX
-                val rawNewX: Float
-                val newX: Float
-
-                if (state.activeDjEffect == 0) {
-                    // 3. Freeze/Stutter handling (Effect 0): loop 1/16th segment (0.0625f)
-                    stutterOffset += deltaX
-                    val wrappedOffset = stutterOffset % 0.0625f
-                    rawNewX = stutterAnchorX + stutterOffset
-                    newX = (stutterAnchorX + wrappedOffset) % 1.0f
-                } else {
-                    // In der Zeit gleichmäßig, im Raster mit Swing
-                    val rawTime = gridToTime(oldX, state.swing) + deltaX
-                    rawNewX = timeToGrid(rawTime, state.swing)
-                    newX = rawNewX % 1.0f
-                }
-                val wrapsBar = state.activeDjEffect != 0 && rawNewX >= 1f
-                val nextBar = (state.playBar + 1) % state.bars
-
-                val nowMs = System.currentTimeMillis()
                 val triggeredIds = mutableSetOf<String>()
                 var triggeredKick = false
+                while (true) {
+                    val mark = noteMarks.peek()?.takeIf { it.frame <= heard } ?: break
+                    noteMarks.poll()
+                    triggeredIds += mark.nodeId
+                    triggeredKick = triggeredKick || mark.isKick
+                }
 
-                state.nodes.forEach { node ->
-                    val isCrossed = if (state.activeDjEffect == 0) {
-                        if (node.bar != state.playBar) return@forEach
-                        val relNodeX = (node.x - stutterAnchorX + 1.0f) % 1.0f
-                        if (relNodeX < 0.0625f) {
-                            if (deltaX >= 0.0625f) {
-                                true
+                if (triggeredIds.isNotEmpty()) triggerBeatPulse()
+                if (position != null || triggeredIds.isNotEmpty()) {
+                    val nowMs = System.currentTimeMillis()
+                    _uiState.update { state ->
+                        state.copy(
+                            playheadX = position?.x ?: state.playheadX,
+                            playBar = (position?.bar ?: state.playBar).coerceAtMost(state.bars - 1),
+                            nodes = if (triggeredIds.isEmpty()) {
+                                state.nodes
                             } else {
-                                val startInSeg = (stutterOffset - deltaX) % 0.0625f
-                                val endInSeg = stutterOffset % 0.0625f
-                                if (endInSeg >= startInSeg) {
-                                    relNodeX >= startInSeg && relNodeX < endInSeg
-                                } else {
-                                    relNodeX >= startInSeg || relNodeX < endInSeg
+                                state.nodes.map {
+                                    if (it.id in triggeredIds) it.copy(lastTriggeredTime = nowMs) else it
                                 }
-                            }
-                        } else false
-                    } else {
-                        isNodeCrossed(node.x, node.bar, oldX, rawNewX, state.playBar, nextBar)
-                    }
-
-                    if (isCrossed) {
-                        val isMuted = state.mutedInstruments.contains(node.instrumentType)
-                        if (!isMuted) {
-                            audioEngine.triggerSound(
-                                instrumentType = node.instrumentType,
-                                normalizedPitch = (1f - node.y).coerceIn(0f, 1f),
-                                intensity = node.intensity
-                            )
-                            triggeredIds += node.id
-                            if (node.instrumentType == 0) {
-                                triggeredKick = true
-                            }
-                        }
+                            },
+                            kickPulseTimestamp = if (triggeredKick) nowMs else state.kickPulseTimestamp
+                        )
                     }
                 }
 
-                if (triggeredIds.isNotEmpty()) {
-                    triggerBeatPulse()
-                }
-
-                _uiState.update { currentState ->
-                    currentState.copy(
-                        playheadX = newX,
-                        playBar = if (wrapsBar) (currentState.playBar + 1) % currentState.bars else currentState.playBar,
-                        // Auf dem aktuellen Stand aufsetzen, damit gleichzeitige Eingaben erhalten bleiben
-                        nodes = if (triggeredIds.isEmpty()) {
-                            currentState.nodes
-                        } else {
-                            currentState.nodes.map {
-                                if (it.id in triggeredIds) it.copy(lastTriggeredTime = nowMs) else it
-                            }
-                        },
-                        kickPulseTimestamp = if (triggeredKick) nowMs else currentState.kickPulseTimestamp
-                    )
-                }
-
-                delay(12L) // ~80 FPS smooth playhead updates
+                delay(8L)
             }
         }
     }

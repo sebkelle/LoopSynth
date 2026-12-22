@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import kotlinx.coroutines.CoroutineScope
@@ -69,8 +70,10 @@ data class SynthPatch(
 class AudioEngine(filesDir: File? = null) {
 
     companion object {
-        private const val SAMPLE_RATE = 44100
-        private const val BUFFER_SIZE_SAMPLES = 1024
+        const val SAMPLE_RATE = 44100
+        private const val BUFFER_SIZE_SAMPLES = 256
+        private const val MIN_TRACK_BUFFER_BYTES = 8192
+        private const val TIMESTAMP_REFRESH_NANOS = 500_000_000L
         private const val TWO_PI = (2.0 * PI).toFloat()
     }
 
@@ -84,6 +87,20 @@ class AudioEngine(filesDir: File? = null) {
 
     @Volatile
     private var isRunning = false
+
+    /**
+     * Wird im Audio-Thread vor jedem Block aufgerufen (Startframe seit [start], Blocklänge).
+     * Hier gestartete Töne erklingen noch in diesem Block. Darf nicht blockieren.
+     */
+    @Volatile
+    var onRenderBlock: ((startFrame: Long, frames: Int) -> Unit)? = null
+
+    @Volatile
+    private var writtenFrames = 0L
+    private var heardFrames = 0L
+    private val timestamp = AudioTimestamp()
+    private var hasTimestamp = false
+    private var timestampReadNanos = 0L
 
     @Volatile
     var currentScaleMode: Int = 0
@@ -171,7 +188,7 @@ class AudioEngine(filesDir: File? = null) {
             AudioFormat.ENCODING_PCM_16BIT,
         )
 
-        val bufferSize = maxOf(minBufferSize * 2, BUFFER_SIZE_SAMPLES * 4 * 2)
+        val bufferSize = maxOf(minBufferSize * 2, MIN_TRACK_BUFFER_BYTES)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_GAME)
@@ -192,6 +209,10 @@ class AudioEngine(filesDir: File? = null) {
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
 
+        writtenFrames = 0L
+        heardFrames = 0L
+        hasTimestamp = false
+        timestampReadNanos = 0L
         audioTrack?.play()
         isRunning = true
 
@@ -202,6 +223,24 @@ class AudioEngine(filesDir: File? = null) {
             name = "AudioEngineThread"
             start()
         }
+    }
+
+    /** Anzahl der Frames seit [start], die bereits zu hören waren (für die Anzeige). */
+    @Synchronized
+    fun playedFrames(): Long {
+        val track = audioTrack ?: return heardFrames
+        val now = System.nanoTime()
+        if (!hasTimestamp || now - timestampReadNanos > TIMESTAMP_REFRESH_NANOS) {
+            hasTimestamp = track.getTimestamp(timestamp)
+            timestampReadNanos = now
+        }
+        val position = if (hasTimestamp) {
+            timestamp.framePosition + (now - timestamp.nanoTime) * SAMPLE_RATE / 1_000_000_000L
+        } else {
+            track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        }
+        heardFrames = maxOf(heardFrames, minOf(position, writtenFrames))
+        return heardFrames
     }
 
     /**
@@ -437,11 +476,13 @@ class AudioEngine(filesDir: File? = null) {
      * @param instrumentType 0 = Kick, 1 = Snare, 2 = Hi-Hat, 3 = Warm Bass, 4 = Pluck-Synth, 5 = Marimba/Xylophon, 6 = Space-Pad/Bell, 7..10 = Custom Samples 1..4
      * @param normalizedPitch Pitch control (0.0f to 1.0f) - continuous pitch for drums/hats/custom samples, 2 octaves scale for tonals
      * @param intensity Dynamic volume and filter brightness control (0.2f to 1.0f)
+     * @param frameOffset Startversatz im nächsten Block; nur sinnvoll aus [onRenderBlock]
      */
     fun triggerSound(
         instrumentType: Int,
         normalizedPitch: Float = 0.5f,
         intensity: Float = 0.8f,
+        frameOffset: Int = 0,
     ) {
         // Ohne laufenden Audio-Thread würden sich Stimmen ansammeln und später gleichzeitig erklingen
         if (!isRunning) return
@@ -454,7 +495,7 @@ class AudioEngine(filesDir: File? = null) {
         if (instrumentType in (7..10)) {
             val slotIndex = instrumentType - 7
             val sample = customSamples[slotIndex] ?: return
-            activeVoices.add(CustomSampleVoice(sample, pitch, dyn, patch))
+            activeVoices.add(CustomSampleVoice(sample, pitch, dyn, patch).apply { startOffset = frameOffset })
             return
         }
 
@@ -468,6 +509,7 @@ class AudioEngine(filesDir: File? = null) {
             6 -> SpacePadVoice(pitch, dyn, scaleMode, patch)
             else -> KickVoice(pitch, dyn, patch)
         }
+        voice.startOffset = frameOffset
         activeVoices.add(voice)
     }
 
@@ -504,6 +546,7 @@ class AudioEngine(filesDir: File? = null) {
         while (isRunning) {
             sampleBuffer.fill(0.0f)
             reverbSendBuffer.fill(0.0f)
+            onRenderBlock?.invoke(writtenFrames, BUFFER_SIZE_SAMPLES)
 
             val iterator = activeVoices.iterator()
             while (iterator.hasNext()) {
@@ -513,7 +556,9 @@ class AudioEngine(filesDir: File? = null) {
                     continue
                 }
                 val revAmount = voice.patch.reverb
-                for (i in 0 until BUFFER_SIZE_SAMPLES) {
+                val firstFrame = voice.startOffset
+                voice.startOffset = 0
+                for (i in firstFrame until BUFFER_SIZE_SAMPLES) {
                     if (voice.isFinished) break
                     val s = voice.nextSample()
                     sampleBuffer[i] += s
@@ -538,6 +583,7 @@ class AudioEngine(filesDir: File? = null) {
             if (written < 0) {
                 break
             }
+            writtenFrames += written
         }
     }
 
@@ -596,10 +642,14 @@ class AudioEngine(filesDir: File? = null) {
     private interface Voice {
         val isFinished: Boolean
         val patch: SynthPatch
+
+        /** Frame im ersten Block, ab dem die Stimme erklingt. */
+        var startOffset: Int
         fun nextSample(): Float
     }
 
     private abstract inner class BaseVoice(override val patch: SynthPatch) : Voice {
+        override var startOffset = 0
         private var lpState = 0.0f
         private var chorusBuffer: FloatArray? = null
         private var chorusWritePos = 0
