@@ -116,7 +116,7 @@ class LoopViewModel(
 
     // Undo stack keeping up to MAX_UNDO_STEPS snapshots of nodes
     private val undoStack = ArrayDeque<List<LoopNode>>()
-    private var activeDragNodeId: String? = null
+    private var gestureStartNodes: List<LoopNode>? = null
     private var wasPlayingBeforeRecord: Boolean = false
     private var isAudioActive: Boolean = false
     private var resumeOnStart: Boolean = false
@@ -147,6 +147,9 @@ class LoopViewModel(
 
         const val MIN_INTENSITY = 0.2f
         const val MAX_INTENSITY = 1.0f
+
+        /** Lautstärkestufen leise, mittel, laut. */
+        val INTENSITY_LEVELS = listOf(0.5f, 0.8f, 1.0f)
 
         const val MAX_UNDO_STEPS = 20
 
@@ -434,20 +437,38 @@ class LoopViewModel(
 
     /**
      * Speichert den aktuellen Zustand der [LoopNode]-Liste in den Undo-Stack (max. 20 Schritte).
+     * Während einer Geste übernimmt das [endGesture], damit eine Geste genau ein Undo-Schritt ist.
      */
     fun saveUndoSnapshot() {
+        if (gestureStartNodes == null) pushUndo(_uiState.value.nodes)
+    }
+
+    private fun pushUndo(nodes: List<LoopNode>) {
         if (undoStack.size >= MAX_UNDO_STEPS) {
             undoStack.removeFirst()
         }
-        undoStack.addLast(_uiState.value.nodes)
+        undoStack.addLast(nodes)
         _uiState.update { it.copy(canUndo = true) }
+    }
+
+    /** Beginn einer Touch-Geste auf dem Spielfeld. */
+    fun beginGesture() {
+        gestureStartNodes = _uiState.value.nodes
+    }
+
+    /** Ende einer Touch-Geste: legt nur dann einen Undo-Schritt an, wenn sich Töne geändert haben. */
+    fun endGesture() {
+        val before = gestureStartNodes ?: return
+        gestureStartNodes = null
+        fun List<LoopNode>.content() = map { it.copy(lastTriggeredTime = 0L) }
+        if (before.content() != _uiState.value.nodes.content()) pushUndo(before)
     }
 
     /**
      * Stellt den vorherigen Zustand der [LoopNode]-Liste aus dem Undo-Stack wieder her.
      */
     fun undo() {
-        activeDragNodeId = null
+        gestureStartNodes = null
         if (undoStack.isNotEmpty()) {
             val previousNodes = undoStack.removeLast()
             _uiState.update { state ->
@@ -739,7 +760,6 @@ class LoopViewModel(
         intensity: Float = 0.8f
     ): LoopNode {
         saveUndoSnapshot()
-        activeDragNodeId = null
 
         val snappedX = snapToGridX(x)
         val targetY = if (instrumentType in 7..10) y.coerceIn(MIN_Y, MAX_Y) else snapToScaleY(y.coerceIn(MIN_Y, MAX_Y))
@@ -777,17 +797,13 @@ class LoopViewModel(
      * Wird beim Wischen über freie Fläche aufgerufen. Berechnet snappedX und snappedY.
      * Wenn auf snappedX für selectedInstrument noch KEIN Punkt liegt, wird er hinzugefügt;
      * liegt dort schon einer, wird er auf snappedY verschoben.
-     * Speichert Undo-Snapshots nur einmalig zu Beginn der Wischgeste.
      *
      * @param rawX Rohe X-Position [0f..1f].
      * @param rawY Rohe Y-Position [0.1f..0.9f].
      * @return Das erstellte oder aktualisierte [LoopNode].
      */
     fun paintNodeAt(rawX: Float, rawY: Float): LoopNode {
-        if (activeDragNodeId == null) {
-            saveUndoSnapshot()
-            activeDragNodeId = "PAINT_GESTURE"
-        }
+        saveUndoSnapshot()
 
         val instrumentType = _uiState.value.selectedInstrument
         val snappedX = snapToGridX(rawX)
@@ -835,23 +851,21 @@ class LoopViewModel(
         }
     }
 
-    /**
-     * Signaliert den Beginn oder das Ende eines Ziehvorgangs (Drag-Geste) für den [activeDragNodeId].
-     */
-    fun startMoveNode(id: String) {
-        if (activeDragNodeId != id) {
-            saveUndoSnapshot()
-            activeDragNodeId = id
+    /** Schaltet die Lautstärke eines Tons weiter (mittel → laut → leise) und spielt ihn zur Kontrolle an. */
+    fun cycleIntensity(id: String) {
+        val node = _uiState.value.nodes.find { it.id == id } ?: return
+        val next = INTENSITY_LEVELS.firstOrNull { it > node.intensity + 0.01f } ?: INTENSITY_LEVELS.first()
+        saveUndoSnapshot()
+        _uiState.update { state ->
+            state.copy(nodes = state.nodes.map { if (it.id == id) it.copy(intensity = next) else it })
         }
-    }
-
-    fun endMoveNode() {
-        activeDragNodeId = null
+        if (node.instrumentType !in _uiState.value.mutedInstruments) {
+            audioEngine.triggerSound(node.instrumentType, (1f - node.y).coerceIn(0f, 1f), next)
+        }
     }
 
     /**
      * Moves an existing LoopNode to a new 2D position (x, y).
-     * Speichert beim Beginn einer Drag-Geste (erster Call für diese Node-ID) automatisch einen Undo-Snapshot.
      * Updates exclusively the element matching [id] via `.map { if (it.id == id) ... else it }`.
      * Snaps [newX] via [snapToGridX] and [newY] to [scaleYLevels].
      * If [snappedX] collides with another node of the same instrument, retains the node's previous valid x.
@@ -862,10 +876,7 @@ class LoopViewModel(
      * @param newY New vertical position [0.1f..0.9f].
      */
     fun moveNode(id: String, newX: Float, newY: Float) {
-        if (activeDragNodeId != id) {
-            saveUndoSnapshot()
-            activeDragNodeId = id
-        }
+        saveUndoSnapshot()
 
         val snappedX = snapToGridX(newX)
 
@@ -912,7 +923,6 @@ class LoopViewModel(
      */
     fun removeNode(id: String) {
         saveUndoSnapshot()
-        activeDragNodeId = null
         _uiState.update { state ->
             state.copy(nodes = state.nodes.filter { it.id != id })
         }
@@ -930,7 +940,6 @@ class LoopViewModel(
      */
     fun generatePresetPattern(instrumentType: Int, count: Int = 4) {
         saveUndoSnapshot()
-        activeDragNodeId = null
 
         if (count <= 0) {
             _uiState.update { state ->
@@ -1007,7 +1016,6 @@ class LoopViewModel(
      */
     fun generateRandomGroove() {
         saveUndoSnapshot()
-        activeDragNodeId = null
 
         // 1. Straffes Drum-Groove-Fundament (16 Steps 0..15)
         // Kick (instrumentType = 0, y = 0.86f)
@@ -1163,7 +1171,6 @@ class LoopViewModel(
      */
     fun clearAll() {
         saveUndoSnapshot()
-        activeDragNodeId = null
         _uiState.update { it.copy(nodes = emptyList()) }
     }
 
@@ -1183,10 +1190,6 @@ class LoopViewModel(
         moveNode(id, newX = angle / 360f, newY = radius)
     }
 
-    fun resizeOrb(id: String, size: Float) {
-        // Optional intensity update
-    }
-
     fun removeOrb(id: String) {
         removeNode(id)
     }
@@ -1197,7 +1200,6 @@ class LoopViewModel(
 
     fun mutateOrbs() {
         saveUndoSnapshot()
-        activeDragNodeId = null
         _uiState.update { state ->
             val mutated = state.nodes.map { node ->
                 val deltaX = (kotlin.random.Random.nextFloat() - 0.5f) * 0.15f

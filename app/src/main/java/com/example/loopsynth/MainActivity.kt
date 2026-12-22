@@ -174,16 +174,16 @@ fun LoopSynthApp(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    onGestureStart = { viewModel.saveUndoSnapshot() },
+                    onGestureStart = { viewModel.beginGesture() },
+                    onGestureEnd = { viewModel.endGesture() },
+                    onPaintOrb = { angle, radius -> viewModel.paintOrbAt(angle, radius) },
                     onAddOrb = { angle, radius, size, inst ->
                         viewModel.addOrb(angle, radius, size, inst)
                     },
                     onMoveOrb = { id, angle, radius ->
                         viewModel.moveOrb(id, angle, radius)
                     },
-                    onResizeOrb = { id, size ->
-                        viewModel.resizeOrb(id, size)
-                    },
+                    onTapOrb = { id -> viewModel.cycleIntensity(id) },
                     onDeleteOrb = { id ->
                         viewModel.removeOrb(id)
                     },
@@ -350,7 +350,7 @@ private fun OnboardingOverlay(onDemo: () -> Unit, onSkip: () -> Unit) {
             Text("Willkommen bei LoopSynth", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
             listOf(
                 "👆 Tippen setzt einen Ton, Wischen malt eine Linie",
-                "✋ Ton ziehen verschiebt ihn, Doppeltippen löscht ihn",
+                "✋ Ziehen verschiebt einen Ton, Antippen ändert die Lautstärke, Doppeltippen löscht ihn",
                 "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen oder ⚡ Effekte",
                 "🔇 Instrument lange drücken schaltet es stumm"
             ).forEach { Text(it, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp) }

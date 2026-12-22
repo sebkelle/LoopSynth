@@ -97,6 +97,22 @@ private val PitchStringColors = listOf(
 private val HorizontalPadding = 36.dp
 
 /**
+ * Findet den angetippten Ton. Töne des gewählten Instruments haben Vorrang und einen größeren Fangradius,
+ * damit sich neue Töne auch dicht neben anderen Spuren setzen lassen.
+ */
+internal fun findHitNode(
+    nodes: List<LoopNode>,
+    selectedInstrument: Int,
+    selectedRadius: Float,
+    otherRadius: Float,
+    distance: (LoopNode) -> Float
+): LoopNode? {
+    val (own, others) = nodes.partition { it.instrumentType == selectedInstrument }
+    return own.minByOrNull(distance)?.takeIf { distance(it) <= selectedRadius }
+        ?: others.minByOrNull(distance)?.takeIf { distance(it) <= otherRadius }
+}
+
+/**
  * Bildschirmfüllendes horizontales Linien- und Knoten-Spielfeld (FlowWaveCanvas).
  *
  * @param nodes Liste aller aktiven [LoopNode]-Knoten.
@@ -113,6 +129,8 @@ private val HorizontalPadding = 36.dp
  * @param onPaintNodeAt Callback beim Zeichnen/Malen von Knoten im Pinsel-Modus.
  * @param onMoveNode Callback beim Verschieben eines Knotens.
  * @param onRemoveNode Callback beim Löschen eines Knotens.
+ * @param onTapNode Callback beim einfachen Antippen eines Knotens (Lautstärke).
+ * @param onGestureEnd Callback nach Ende jeder Geste (für Undo).
  */
 @Composable
 fun FlowWaveCanvas(
@@ -129,7 +147,9 @@ fun FlowWaveCanvas(
     onAddNode: (x: Float, y: Float, instrumentType: Int, intensity: Float) -> String? = { _, _, _, _ -> null },
     onPaintNodeAt: (x: Float, y: Float) -> Unit = { _, _ -> },
     onMoveNode: (id: String, newX: Float, newY: Float) -> Unit = { _, _, _ -> },
-    onRemoveNode: (id: String) -> Unit = {}
+    onRemoveNode: (id: String) -> Unit = {},
+    onTapNode: (id: String) -> Unit = {},
+    onGestureEnd: () -> Unit = {}
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -139,6 +159,9 @@ fun FlowWaveCanvas(
     val currentOnGestureStart by rememberUpdatedState(onGestureStart)
     val currentOnPaintNodeAt by rememberUpdatedState(onPaintNodeAt)
     val currentOnMoveNode by rememberUpdatedState(onMoveNode)
+    val currentOnTapNode by rememberUpdatedState(onTapNode)
+    val currentOnGestureEnd by rememberUpdatedState(onGestureEnd)
+    val currentSelectedInstrument by rememberUpdatedState(selectedInstrument)
 
     val playheadXState by rememberUpdatedState(playheadX)
     val kickPulseTimestampState by rememberUpdatedState(kickPulseTimestamp)
@@ -174,9 +197,10 @@ fun FlowWaveCanvas(
                 canvasHeight = size.height.toFloat()
             }
             .pointerInput(Unit) {
-                val touchRadiusPx = with(density) { 38.dp.toPx() }
+                val selectedRadiusPx = with(density) { 26.dp.toPx() }
+                val otherRadiusPx = with(density) { 14.dp.toPx() }
+                val dragSlopPx = with(density) { 8.dp.toPx() }
                 val horizontalPaddingPx = with(density) { HorizontalPadding.toPx() }
-                val touchSlopPx = with(density) { 16.dp.toPx() }
                 var lastTapNodeId: String? = null
                 var lastTapTimeMs = 0L
 
@@ -194,11 +218,11 @@ fun FlowWaveCanvas(
                     if (canvasWidth <= 0f || canvasHeight <= 0f) return@awaitEachGesture
 
                     var lockedId: String?
-                    val downTimeMs = System.currentTimeMillis()
                     var maxDragDistPx = 0f
 
                     try {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        val downTimeMs = System.currentTimeMillis()
 
                         // Callback einmalig beim Berühren des Bildschirms ausführen (für Undo-Snapshot)
                         currentOnGestureStart()
@@ -212,19 +236,15 @@ fun FlowWaveCanvas(
 
                         val nodesList = currentNodes
 
-                        // Suche aller-nächsten LoopNode innerhalb von 38.dp
-                        val hitNode = nodesList.minByOrNull { node ->
-                            val nx = toScreenX(node.x)
-                            val ny = node.y * canvasHeight
-                            hypot(px - nx, py - ny)
-                        }?.takeIf { node ->
-                            val nx = toScreenX(node.x)
-                            val ny = node.y * canvasHeight
-                            hypot(px - nx, py - ny) <= touchRadiusPx
-                        }
+                        val hitNode = findHitNode(
+                            nodes = nodesList,
+                            selectedInstrument = currentSelectedInstrument,
+                            selectedRadius = selectedRadiusPx,
+                            otherRadius = otherRadiusPx
+                        ) { node -> hypot(px - toScreenX(node.x), py - node.y * canvasHeight) }
 
                         if (hitNode != null) {
-                            // 1. EXISTIERENDER PUNKT: Verschieben oder bei kurzem Tippen (<300ms, <16.dp) Löschen
+                            // 1. EXISTIERENDER PUNKT: Verschieben oder kurz antippen (Lautstärke / Löschen)
                             lockedId = hitNode.id
                             activeTouchNodeId = lockedId
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -244,6 +264,12 @@ fun FlowWaveCanvas(
                                 val curX = toNormX(pos.x)
                                 val curRawY = pos.y / canvasHeight
 
+                                // Kleine Fingerbewegungen beim Antippen verschieben den Ton nicht
+                                if (maxDragDistPx < dragSlopPx) {
+                                    change.consume()
+                                    continue
+                                }
+
                                 // Löschen, wenn an den obersten oder untersten Rand gezogen (y < 0.04f oder y > 0.96f)
                                 if (curRawY !in 0.04f..0.96f) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -261,15 +287,16 @@ fun FlowWaveCanvas(
 
                             val touchDurationMs = System.currentTimeMillis() - downTimeMs
 
-                            // Doppeltippen (2x < 300ms, ohne Ziehen < 16.dp) auf denselben Punkt löscht ihn;
-                            // ein einzelnes Tippen löscht nichts mehr (versehentliches Löschen vermeiden).
-                            if (!wasRemovedByEdge && lockedId != null && touchDurationMs < 300L && maxDragDistPx < touchSlopPx) {
+                            // Doppeltippen (2x < 300ms, ohne Ziehen) auf denselben Punkt löscht ihn;
+                            // ein einzelnes Tippen schaltet die Lautstärke weiter.
+                            if (!wasRemovedByEdge && lockedId != null && touchDurationMs < 300L && maxDragDistPx < dragSlopPx) {
                                 val nowMs = System.currentTimeMillis()
                                 if (lastTapNodeId == lockedId && nowMs - lastTapTimeMs < 350L) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     currentOnRemoveNode(lockedId)
                                     lastTapNodeId = null
                                 } else {
+                                    currentOnTapNode(lockedId)
                                     lastTapNodeId = lockedId
                                     lastTapTimeMs = nowMs
                                 }
@@ -320,6 +347,7 @@ fun FlowWaveCanvas(
                         }
                     } finally {
                         activeTouchNodeId = null
+                        currentOnGestureEnd()
                     }
                 }
             }
@@ -565,8 +593,10 @@ fun FlowWaveCanvas(
                     val scale = if (progress < 1f) 1f + (1f - progress) * 0.6f else 1f
 
                     // Glow-Radius und Core-Radius mit Skalierung
-                    val auraBaseRadius = (if (isTouched) 24.dp else 14.dp).toPx() * scale
-                    val coreRadius = (if (isTouched) 8.dp else 6.dp).toPx() * scale
+                    // Lautere Töne sind größer (0.8 = Normalgröße)
+                    val loudness = 0.3f + 0.875f * node.intensity
+                    val auraBaseRadius = (if (isTouched) 24.dp else 14.dp).toPx() * scale * loudness
+                    val coreRadius = (if (isTouched) 8.dp else 6.dp).toPx() * scale * loudness
                     val innerWhiteRadius = 2.8.dp.toPx() * scale
 
                     // Weicher farbiger Schein (Glow nur zeichnen, wenn NICHT stummgeschaltet)
@@ -666,7 +696,8 @@ fun RadialSequencerCanvas(
     onAddOrb: (angle: Float, radius: Float, size: Float, inst: Int) -> Any? = { _, _, _, _ -> },
     onPaintOrb: ((angle: Float, radius: Float) -> Unit)? = null,
     onMoveOrb: (id: String, angle: Float, radius: Float) -> Unit = { _, _, _ -> },
-    onResizeOrb: (id: String, size: Float) -> Unit = { _, _ -> },
+    onTapOrb: (id: String) -> Unit = {},
+    onGestureEnd: () -> Unit = {},
     onDeleteOrb: (id: String) -> Unit = {},
     onUpdateOrbArc: (id: String, angle: Float, radius: Float, sweep: Float) -> Unit = { _, _, _, _ -> }
 ) {
@@ -708,7 +739,9 @@ fun RadialSequencerCanvas(
         },
         onRemoveNode = { id ->
             onDeleteOrb(id)
-        }
+        },
+        onTapNode = onTapOrb,
+        onGestureEnd = onGestureEnd
     )
 }
 
