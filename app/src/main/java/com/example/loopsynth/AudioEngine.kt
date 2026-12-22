@@ -141,6 +141,9 @@ class AudioEngine(filesDir: File? = null) {
         }
     }
 
+    /** Slot-Indizes (0..3), für die eine Aufnahme geladen ist. */
+    fun recordedSlots(): Set<Int> = customSamples.indices.filter { customSamples[it] != null }.toSet()
+
     private fun saveSampleToDisk(slotIndex: Int, sample: FloatArray, dir: File) {
         try {
             if (!dir.exists()) {
@@ -440,6 +443,8 @@ class AudioEngine(filesDir: File? = null) {
         normalizedPitch: Float = 0.5f,
         intensity: Float = 0.8f,
     ) {
+        // Ohne laufenden Audio-Thread würden sich Stimmen ansammeln und später gleichzeitig erklingen
+        if (!isRunning) return
         val pitch = normalizedPitch.coerceIn(0.0f, 1.0f)
         val dyn = intensity.coerceIn(0.2f, 1.0f)
         val scaleMode = currentScaleMode

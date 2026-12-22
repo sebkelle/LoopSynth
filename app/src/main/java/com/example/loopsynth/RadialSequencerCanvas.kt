@@ -670,7 +670,7 @@ fun RadialSequencerCanvas(
     onDeleteOrb: (id: String) -> Unit = {},
     onUpdateOrbArc: (id: String, angle: Float, radius: Float, sweep: Float) -> Unit = { _, _, _, _ -> }
 ) {
-    val normPlayheadX = if (playheadAngle > 1.0f) (playheadAngle / 360f) % 1.0f else playheadAngle
+    val normPlayheadX = (playheadAngle / 360f) % 1.0f
 
     val onAddOrbState by rememberUpdatedState(onAddOrb)
     val onPaintOrbState by rememberUpdatedState(onPaintOrb)

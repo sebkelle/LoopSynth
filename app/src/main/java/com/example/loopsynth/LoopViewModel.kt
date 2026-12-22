@@ -118,6 +118,8 @@ class LoopViewModel(
     private val undoStack = ArrayDeque<List<LoopNode>>()
     private var activeDragNodeId: String? = null
     private var wasPlayingBeforeRecord: Boolean = false
+    private var isAudioActive: Boolean = false
+    private var resumeOnStart: Boolean = false
 
     // DJ Performance Pad internal variables
     private var stutterAnchorX: Float = 0f
@@ -157,6 +159,7 @@ class LoopViewModel(
             val filesDir = getApplication<Application>().filesDir
             if (filesDir != null) {
                 audioEngine.initStorage(filesDir)
+                _uiState.update { it.copy(recordedCustomSlots = audioEngine.recordedSlots()) }
             }
         } catch (e: Exception) {
             // Unattached application context in fallback constructor
@@ -175,10 +178,27 @@ class LoopViewModel(
 
     fun startAudio() {
         audioEngine.start()
+        isAudioActive = true
+        if (resumeOnStart) {
+            resumeOnStart = false
+            setIsPlaying(true)
+        }
     }
 
+    /** Hält Ton und Loop an; [startAudio] setzt eine laufende Wiedergabe fort. */
     fun pauseAudio() {
+        isAudioActive = false
+        if (_uiState.value.isPlaying) {
+            resumeOnStart = true
+            setIsPlaying(false)
+        }
         audioEngine.release()
+    }
+
+    private fun resumeAfterRecording() {
+        if (!wasPlayingBeforeRecord) return
+        wasPlayingBeforeRecord = false
+        if (isAudioActive) setIsPlaying(true) else resumeOnStart = true
     }
 
     // =========================================================================
@@ -382,21 +402,20 @@ class LoopViewModel(
      */
     fun startRecordingCustomSlot(slotIndex: Int) {
         if (slotIndex !in 0..3) return
-        wasPlayingBeforeRecord = _uiState.value.isPlaying
+        // Nach dem Berechtigungsdialog wartet die Wiedergabe evtl. noch auf startAudio()
+        wasPlayingBeforeRecord = _uiState.value.isPlaying || resumeOnStart
+        resumeOnStart = false
         setIsPlaying(false)
         _uiState.update { it.copy(recordingSlotIndex = slotIndex) }
         audioEngine.recordCustomSample(slotIndex) {
             _uiState.update { state ->
                 state.copy(
-                    recordedCustomSlots = state.recordedCustomSlots + slotIndex,
+                    recordedCustomSlots = audioEngine.recordedSlots(),
                     recordingSlotIndex = null
                 )
             }
             selectInstrument(7 + slotIndex)
-            if (wasPlayingBeforeRecord) {
-                setIsPlaying(true)
-                wasPlayingBeforeRecord = false
-            }
+            resumeAfterRecording()
         }
     }
 
@@ -406,10 +425,7 @@ class LoopViewModel(
     fun stopRecordingEarly() {
         audioEngine.stopRecordingEarly()
         _uiState.update { it.copy(recordingSlotIndex = null) }
-        if (wasPlayingBeforeRecord) {
-            setIsPlaying(true)
-            wasPlayingBeforeRecord = false
-        }
+        resumeAfterRecording()
     }
 
     // =========================================================================
@@ -583,7 +599,8 @@ class LoopViewModel(
 
             while (isActive && _uiState.value.isPlaying) {
                 val nowNanos = System.nanoTime()
-                val deltaSec = (nowNanos - lastNanos) / 1_000_000_000f
+                // Nach einem Hänger nicht viele Töne auf einmal nachholen
+                val deltaSec = ((nowNanos - lastNanos) / 1_000_000_000f).coerceAtMost(0.1f)
                 lastNanos = nowNanos
 
                 val state = _uiState.value
@@ -617,10 +634,10 @@ class LoopViewModel(
                 }
 
                 val nowMs = System.currentTimeMillis()
-                var triggeredAny = false
+                val triggeredIds = mutableSetOf<String>()
                 var triggeredKick = false
 
-                val updatedNodes = state.nodes.map { node ->
+                state.nodes.forEach { node ->
                     val isCrossed = if (state.activeDjEffect == 0) {
                         val relNodeX = (node.x - stutterAnchorX + 1.0f) % 1.0f
                         if (relNodeX < 0.0625f) {
@@ -637,7 +654,7 @@ class LoopViewModel(
                             }
                         } else false
                     } else {
-                        isNodeCrossed(node.x, oldX, rawNewX, deltaX)
+                        isNodeCrossed(node.x, oldX, rawNewX)
                     }
 
                     if (isCrossed) {
@@ -648,46 +665,35 @@ class LoopViewModel(
                                 normalizedPitch = (1f - node.y).coerceIn(0f, 1f),
                                 intensity = node.intensity
                             )
-                            triggeredAny = true
+                            triggeredIds += node.id
                             if (node.instrumentType == 0) {
                                 triggeredKick = true
                             }
-                            node.copy(lastTriggeredTime = nowMs)
-                        } else {
-                            node
                         }
-                    } else {
-                        node
                     }
                 }
 
-                if (triggeredAny) {
+                if (triggeredIds.isNotEmpty()) {
                     triggerBeatPulse()
                 }
 
                 _uiState.update { currentState ->
                     currentState.copy(
                         playheadX = newX,
-                        nodes = updatedNodes,
+                        // Auf dem aktuellen Stand aufsetzen, damit gleichzeitige Eingaben erhalten bleiben
+                        nodes = if (triggeredIds.isEmpty()) {
+                            currentState.nodes
+                        } else {
+                            currentState.nodes.map {
+                                if (it.id in triggeredIds) it.copy(lastTriggeredTime = nowMs) else it
+                            }
+                        },
                         kickPulseTimestamp = if (triggeredKick) nowMs else currentState.kickPulseTimestamp
                     )
                 }
 
                 delay(12L) // ~80 FPS smooth playhead updates
             }
-        }
-    }
-
-    /**
-     * Determines whether [nodeX] was crossed by the playhead moving from [oldX] to [rawNewX].
-     */
-    private fun isNodeCrossed(nodeX: Float, oldX: Float, rawNewX: Float, deltaX: Float): Boolean {
-        if (deltaX >= 1.0f) return true
-        return if (rawNewX >= 1.0f) {
-            val normalizedNewX = rawNewX % 1.0f
-            nodeX > oldX || nodeX <= normalizedNewX
-        } else {
-            nodeX > oldX && nodeX <= rawNewX
         }
     }
 
