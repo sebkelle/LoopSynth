@@ -1,16 +1,11 @@
 name: Release
 
 # Jeder Push wird gebaut und im Emulator gestartet.
-# Veröffentlicht wird nur von Hand: Actions > Release > Run workflow (auf main).
+# Veröffentlicht wird automatisch, sobald auf main eine versionName steht, zu der es noch kein Tag gibt.
 on:
   push:
     branches: ["**"]
   workflow_dispatch:
-    inputs:
-      prerelease:
-        description: Als Pre-release markieren
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -32,6 +27,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@v7
 
@@ -40,23 +36,23 @@ jobs:
         run: |
           version=$(sed -nE 's/^ *versionName = "([0-9.]+)"$/\1/p' app/build.gradle.kts)
           test -n "$version"
+          release=false
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            tag=$(git ls-remote --tags origin "refs/tags/v$version")
+            if [ -z "$tag" ]; then release=true; fi
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "Version $version, veröffentlichen: $release" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Voraussetzungen für das Release prüfen
-        if: github.event_name == 'workflow_dispatch'
+      - name: Secrets prüfen
+        if: steps.version.outputs.release == 'true'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
           KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::Releases bitte vom Branch main starten"; exit 1
-          fi
           if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
             echo "::error::Die Secrets SIGNING_KEYSTORE_BASE64 und SIGNING_PASSWORD fehlen"; exit 1
-          fi
-          if [ -n "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
-            echo "::error::v$VERSION gibt es schon. Bitte versionName und versionCode erhöhen"; exit 1
           fi
 
       - uses: actions/setup-java@v6
@@ -69,11 +65,11 @@ jobs:
         run: ./gradlew testDebugUnitTest
 
       - name: APK bauen (Testschlüssel)
-        if: github.event_name != 'workflow_dispatch'
+        if: steps.version.outputs.release != 'true'
         run: ./gradlew assembleRelease
 
       - name: APK bauen (Release-Schlüssel)
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.version.outputs.release == 'true'
         env:
           KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
@@ -111,13 +107,15 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          (yes 2> /dev/null || true) | "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
           echo no | "$tools/avdmanager" create avd -n test -k "$IMAGE" -d pixel_5
           nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader > emulator.log 2>&1 &
-          if ! timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+          if ! timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
             'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'; then
             cat emulator.log; exit 1
           fi
@@ -126,7 +124,7 @@ jobs:
         run: .github/scripts/smoke-test.sh LoopSynth-*.apk
 
   publish:
-    if: github.event_name == 'workflow_dispatch'
+    if: needs.build.outputs.release == 'true'
     needs: [build, smoke-test]
     runs-on: ubuntu-latest
     permissions:
@@ -141,9 +139,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
-          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          notes=(--generate-notes)
-          if [ -f "release-notes/$VERSION.md" ]; then notes=(--notes-file "release-notes/$VERSION.md"); fi
+          file="release-notes/$VERSION.md"
+          options=(--generate-notes)
+          if [ -f "$file" ]; then options=(--notes-file "$file"); fi
+          # Eine Zeile "Pre-release: ..." in den Notizen markiert das Release als Vorabversion
+          if grep -qs '^Pre-release' "$file"; then options+=(--prerelease); fi
           gh release create "v$VERSION" "LoopSynth-$VERSION.apk" --target "$GITHUB_SHA" \
-            --title "LoopSynth $VERSION" --prerelease="$PRERELEASE" "${notes[@]}"
+            --title "LoopSynth $VERSION" "${options[@]}"
