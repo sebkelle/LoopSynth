@@ -19,8 +19,23 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // In GitHub Actions kommt der Release-Schlüssel aus den Repository-Secrets.
+    val releaseKeystore = providers.environmentVariable("SIGNING_KEYSTORE_FILE").orNull
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = providers.environmentVariable("SIGNING_PASSWORD").get()
+                keyAlias = "loopsynth"
+                keyPassword = storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            // Ohne Release-Schlüssel nur zum Testen mit dem Debug-Schlüssel signieren
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
             optimization {
                 enable = true
             }
