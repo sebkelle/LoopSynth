@@ -3,6 +3,7 @@ package com.example.loopsynth.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -37,7 +38,7 @@ import com.example.loopsynth.data.nextLoopName
 import com.example.loopsynth.music.Song
 import com.example.loopsynth.ui.theme.Palette
 
-/** Bibliothek: links aktuellen Loop speichern und exportieren, rechts gespeicherte Loops. */
+/** Bibliothek: aktuellen Loop speichern und exportieren, daneben oder darunter die gespeicherten Loops. */
 @Composable
 internal fun LibrarySheet(
     uiState: LoopUiState,
@@ -47,18 +48,31 @@ internal fun LibrarySheet(
     onSaveToDevice: (ExportLength) -> Unit,
     onDismiss: () -> Unit
 ) = Sheet("📂 Meine Loops", Palette.Accent, onDismiss) {
-    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(
-            modifier = Modifier.weight(0.45f).fillMaxHeight().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SaveSection(uiState.library, uiState.document.name) { name ->
-                viewModel.saveLoopAs(name)
-                onSaved(name.trim())
-            }
-            ExportSection(uiState.hasAudibleNotes, uiState.isExporting, onShare, onSaveToDevice)
+    val currentLoop = @Composable {
+        SaveSection(uiState.library, uiState.document.name) { name ->
+            viewModel.saveLoopAs(name)
+            onSaved(name.trim())
         }
-        LoopList(uiState.library, uiState.document.name, viewModel, onLoaded = onDismiss, Modifier.weight(0.55f).fillMaxHeight())
+        ExportSection(uiState.hasAudibleNotes, uiState.isExporting, onShare, onSaveToDevice)
+    }
+    val savedLoops = @Composable { modifier: Modifier ->
+        LoopList(uiState.library, uiState.document.name, viewModel, onLoaded = onDismiss, modifier)
+    }
+    BoxWithConstraints(Modifier.weight(1f)) {
+        if (maxWidth < 560.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                currentLoop()
+                savedLoops(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp))
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(
+                    modifier = Modifier.weight(0.45f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) { currentLoop() }
+                savedLoops(Modifier.weight(0.55f).fillMaxHeight())
+            }
+        }
     }
 }
 
@@ -106,7 +120,7 @@ private fun LoopList(
     if (library.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
             Text(
-                "Noch keine Loops gespeichert.\nGib links einen Namen ein und tippe auf Speichern.",
+                "Noch keine Loops gespeichert.\nGib oben einen Namen ein und tippe auf Speichern.",
                 color = Palette.TextMuted,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center

@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,7 +76,9 @@ fun LoopSynthApp(viewModel: LoopViewModel) {
     val exportName = { LoopExport.fileName(uiState.document.name, uiState.song.bpm) }
 
     Surface(Modifier.fillMaxSize(), color = Palette.Background) {
-        Box {
+        BoxWithConstraints {
+            val isStacked = maxWidth < 600.dp && maxHeight > maxWidth
+            val isLarge = !isStacked && maxHeight >= 600.dp
             Column {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     SequencerCanvas(uiState, viewModel.display, viewModel, Modifier.fillMaxSize())
@@ -92,6 +95,8 @@ fun LoopSynthApp(viewModel: LoopViewModel) {
                 ControlPanel(
                     uiState = uiState,
                     viewModel = viewModel,
+                    isStacked = isStacked,
+                    isLarge = isLarge,
                     onRecord = { track ->
                         val permission = Manifest.permission.RECORD_AUDIO
                         if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) {

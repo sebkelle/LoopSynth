@@ -15,9 +15,9 @@
         android:theme="@style/Theme.LoopSynth">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:label="@string/app_name"
-            android:screenOrientation="landscape"
             android:theme="@style/Theme.LoopSynth"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

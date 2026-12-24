@@ -34,6 +34,10 @@ internal val LineColors = listOf(
 private fun Density.gridX(position: Float, width: Float): Float =
     SidePadding.toPx() + position * (width - 2 * SidePadding.toPx())
 
+/** Breite eines Schritts und Abstand der Tonlinien. */
+internal fun PointerInputScope.cellSize(): Size =
+    Size((size.width - 2 * SidePadding.toPx()) / Song.STEPS, LINE_DISTANCE * size.height)
+
 private fun gridY(degree: Int, height: Float): Float = (LOWEST_LINE - LINE_DISTANCE * degree) * height
 
 internal fun DrawScope.lineY(degree: Int): Float = gridY(degree, size.height)
@@ -110,12 +114,16 @@ internal fun DrawScope.drawTrack(track: Track, notes: List<Note>, isSelected: Bo
     }
 }
 
+/** Schritt, bis zu dem der Balken eines gehaltenen Tons reicht; er endet spätestens am Taktende. */
+internal val Note.endStep: Int get() = (step + length).coerceAtMost(Song.STEPS)
+
 /** Balken über die Schritte, die ein Ton gehalten wird. */
 private fun DrawScope.drawLength(note: Note) {
-    if (note.length <= 1) return
+    if (note.length < 1) return
     val start = center(note)
-    val end = gridX((note.step + note.length).coerceAtMost(Song.STEPS) / 16f, size.width)
-    drawLine(note.track.color.copy(alpha = 0.55f), start, start.copy(x = end), 7.dp.toPx(), StrokeCap.Round)
+    val end = start.copy(x = gridX(note.endStep / 16f, size.width))
+    drawLine(note.track.color.copy(alpha = 0.55f), start, end, 7.dp.toPx(), StrokeCap.Round)
+    drawLine(Color.White.copy(alpha = 0.8f), end.copy(y = end.y - 5.dp.toPx()), end.copy(y = end.y + 5.dp.toPx()), 2.5.dp.toPx(), StrokeCap.Round)
 }
 
 private fun DrawScope.drawNote(note: Note, scale: Float, isTouched: Boolean, isSilent: Boolean, focus: Float) {

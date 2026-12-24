@@ -2,6 +2,7 @@ package com.example.loopsynth.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,20 +46,16 @@ private class Knob(
     val text: (Float) -> String = { "${(it * 100).roundToInt()} %" }
 )
 
-private val KnobRows = listOf(
-    listOf(
-        Knob("🎵 Tonhöhe", -12f..12f, Sound::pitch, { s, v -> s.copy(pitch = v.roundToInt().toFloat()) }) {
-            "%+d".format(it.roundToInt()).replace("+0", "0")
-        },
-        Knob("⏳ Tonlänge", 0.3f..2.5f, Sound::length, { s, v -> s.copy(length = v) }),
-        Knob("🎛️ Klangfarbe", 0f..1f, Sound::brightness, { s, v -> s.copy(brightness = v) }),
-        Knob("⚡ Drive", 0f..1f, Sound::drive, { s, v -> s.copy(drive = v) })
-    ),
-    listOf(
-        Knob("🌌 Chorus", 0f..1f, Sound::chorus, { s, v -> s.copy(chorus = v) }),
-        Knob("🏰 Hall", 0f..1f, Sound::reverb, { s, v -> s.copy(reverb = v) }),
-        Knob("🏓 Echo", 0f..1f, Sound::echo, { s, v -> s.copy(echo = v) })
-    )
+private val Knobs = listOf(
+    Knob("🎵 Tonhöhe", -12f..12f, Sound::pitch, { s, v -> s.copy(pitch = v.roundToInt().toFloat()) }) {
+        "%+d".format(it.roundToInt()).replace("+0", "0")
+    },
+    Knob("⏳ Tonlänge", 0.3f..2.5f, Sound::length, { s, v -> s.copy(length = v) }),
+    Knob("🎛️ Klangfarbe", 0f..1f, Sound::brightness, { s, v -> s.copy(brightness = v) }),
+    Knob("⚡ Drive", 0f..1f, Sound::drive, { s, v -> s.copy(drive = v) }),
+    Knob("🌌 Chorus", 0f..1f, Sound::chorus, { s, v -> s.copy(chorus = v) }),
+    Knob("🏰 Hall", 0f..1f, Sound::reverb, { s, v -> s.copy(reverb = v) }),
+    Knob("🏓 Echo", 0f..1f, Sound::echo, { s, v -> s.copy(echo = v) })
 )
 
 /** Klang der gewählten Spur einstellen, vorhören und als eigenen Klang speichern. */
@@ -89,9 +86,14 @@ internal fun SoundEditorSheet(uiState: LoopUiState, viewModel: LoopViewModel, on
                     viewModel.previewSound()
                 }
             }
-            for (knobs in KnobRows) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (knob in knobs) KnobCard(knob, sound, track.color, Modifier.weight(1f), viewModel::setSound)
+            BoxWithConstraints {
+                val rows = if (maxWidth < 560.dp) Knobs.chunked(2) else Knobs.chunked(4)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (knobs in rows) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (knob in knobs) KnobCard(knob, sound, track.color, Modifier.weight(1f), viewModel::setSound)
+                        }
+                    }
                 }
             }
             PresetSection(uiState.presets, track.color, viewModel)

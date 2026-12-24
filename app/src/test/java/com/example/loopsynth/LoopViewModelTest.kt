@@ -252,6 +252,21 @@ class LoopViewModelTest {
     }
 
     @Test
+    fun noteLengthCanBeChangedAndUndone() {
+        val vm = viewModel()
+        vm.clearAll()
+        vm.select(Track.PAD)
+        vm.paint(0, 5)
+        val id = vm.song.notes.single().id
+        vm.beginGesture()
+        for (length in 1..99) vm.setNoteLength(id, length)
+        vm.endGesture()
+        assertEquals(Note.MAX_LENGTH, vm.song.notes.single().length)
+        vm.undo()
+        assertEquals(Note.NATURAL_LENGTH, vm.song.notes.single().length)
+    }
+
+    @Test
     fun movingOntoAnotherNoteKeepsBoth() {
         val vm = viewModel()
         vm.clearAll()

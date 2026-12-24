@@ -48,20 +48,23 @@ import kotlin.math.roundToInt
 
 /** Mischpult: eine Fläche je Spur, deren Füllung die Lautstärke zeigt. */
 @Composable
-internal fun MixerPanel(uiState: LoopUiState, viewModel: LoopViewModel) {
-    Column(Modifier.fillMaxSize()) {
+internal fun MixerPanel(uiState: LoopUiState, viewModel: LoopViewModel, isStacked: Boolean) {
+    val tracks = Track.INSTRUMENTS + Track.MICS.filter { it in uiState.recorded }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Label("Ziehen: Lautstärke  ·  Tippen: Solo  ·  Halten: Stumm", color = Color.White.copy(alpha = 0.6f), size = 9.sp)
-        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (track in Track.INSTRUMENTS + Track.MICS.filter { it in uiState.recorded }) {
-                MixerTrack(
-                    track = track,
-                    volume = uiState.song.volume(track),
-                    isMuted = track in uiState.song.muted,
-                    isSolo = track in uiState.solo,
-                    isAudible = uiState.isAudible(track),
-                    viewModel = viewModel,
-                    modifier = Modifier.weight(1f)
-                )
+        for (row in tracks.chunked(if (isStacked) 4 else tracks.size)) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (track in row) {
+                    MixerTrack(
+                        track = track,
+                        volume = uiState.song.volume(track),
+                        isMuted = track in uiState.song.muted,
+                        isSolo = track in uiState.solo,
+                        isAudible = uiState.isAudible(track),
+                        viewModel = viewModel,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }

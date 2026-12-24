@@ -28,6 +28,7 @@ import com.example.loopsynth.music.move
 import com.example.loopsynth.music.paint
 import com.example.loopsynth.music.remove
 import com.example.loopsynth.music.withBars
+import com.example.loopsynth.music.withLength
 import com.example.loopsynth.music.withScale
 import com.example.loopsynth.music.withTrack
 import com.example.loopsynth.music.withoutTrack
@@ -156,6 +157,8 @@ class LoopViewModel(
         edit { it.cycleIntensity(id) }
         note(id)?.let(::preview)
     }
+
+    fun setNoteLength(id: Long, length: Int) = edit { it.withLength(id, length) }
 
     fun removeNote(id: Long) = edit { it.remove(id) }
 
@@ -349,7 +352,9 @@ class LoopViewModel(
         viewModelScope.launch {
             val sample = recorder.record()
             if (sample != null) withContext(Dispatchers.IO) { samples[track] = sample }
-            update { it.copy(recording = null, recorded = samples.recorded(), selected = track) }
+            val recorded = samples.recorded()
+            // Blieb der Slot leer, wären dort gemalte Töne stumm
+            update { it.copy(recording = null, recorded = recorded, selected = if (track in recorded) track else it.selected) }
             if (resumeAfterRecording) {
                 resumeAfterRecording = false
                 if (isAudioActive) setPlaying(true) else resumeOnStart = true

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -227,10 +228,13 @@ internal fun Sheet(
             .background(Color.Black.copy(alpha = 0.6f))
             .pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
             .imePadding()
-            .padding(12.dp)
+            .padding(12.dp),
+        contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
+                .widthIn(max = 960.dp)
+                .heightIn(max = 720.dp)
                 .fillMaxSize()
                 .pointerInput(Unit) { detectTapGestures { } },
             color = Palette.Sheet,

@@ -43,11 +43,13 @@ import com.example.loopsynth.LoopUiState
 import com.example.loopsynth.LoopViewModel
 import com.example.loopsynth.PlaybackDisplay
 import com.example.loopsynth.music.Note
+import com.example.loopsynth.music.Song
 import com.example.loopsynth.music.Track
 import com.example.loopsynth.music.TrackKind
 import com.example.loopsynth.music.Tuning
 import com.example.loopsynth.ui.theme.Palette
 import com.example.loopsynth.ui.theme.color
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -172,24 +174,23 @@ private fun BarSelector(bars: Int, viewBar: Int, playBar: Int?, onSelect: (Int) 
 }
 
 /**
- * Findet den angetippten Ton. Töne der gewählten Spur haben Vorrang und einen größeren Fangradius,
- * damit sich neue Töne auch dicht neben anderen Spuren setzen lassen.
+ * Findet den angetippten Ton. Töne der gewählten Spur haben Vorrang und einen größeren Fangbereich,
+ * damit sich neue Töne auch dicht neben anderen Spuren setzen lassen. [distance] ist 1 am Rand des Fangbereichs.
  */
 internal fun findHitNote(
     notes: List<Note>,
     selected: Track,
-    selectedRadius: Float,
-    otherRadius: Float,
     distance: (Note) -> Float
 ): Note? {
     val (own, others) = notes.partition { it.track == selected }
-    return own.minByOrNull(distance)?.takeIf { distance(it) <= selectedRadius }
-        ?: others.minByOrNull(distance)?.takeIf { distance(it) <= otherRadius }
+    return own.minByOrNull(distance)?.takeIf { distance(it) <= 1f }
+        ?: others.minByOrNull(distance)?.takeIf { distance(it) <= 1f }
 }
 
 /**
  * Freie Fläche: Tippen setzt einen Ton, Wischen malt eine Linie. Auf einem Ton: Ziehen verschiebt ihn
- * (über den oberen oder unteren Rand hinaus löscht), Tippen ändert die Lautstärke, Doppeltippen löscht.
+ * (über den oberen oder unteren Rand hinaus löscht), Halten und dann Ziehen ändert seine Länge, Tippen die
+ * Lautstärke, Doppeltippen löscht.
  */
 @Composable
 private fun Modifier.noteGestures(
@@ -208,12 +209,31 @@ private fun Modifier.noteGestures(
 
         fun cell(position: Offset): Pair<Int, Int> = stepAt(position.x) to degreeAt(position.y)
 
+        /** Zieht das Ende eines Tons; links vom Ton gilt wieder die typische Länge des Instruments. */
+        suspend fun AwaitPointerEventScope.stretchNote(note: Note) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onTouch(note.id)
+            var length = note.length
+            trackDrag { change ->
+                val steps = ((change.position.x - stepX(note.step)) / cellSize().width).roundToInt()
+                val target = if (steps < 0) Note.NATURAL_LENGTH else steps.coerceIn(1, Song.STEPS - note.step)
+                // Erst ab dem ersten Schritt nach rechts, damit bloßes Halten nichts verändert
+                if (target != length && (steps != 0 || length > 0)) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    length = target
+                    viewModel.setNoteLength(note.id, target)
+                }
+                true
+            }
+        }
+
         suspend fun AwaitPointerEventScope.dragNote(note: Note, down: PointerInputChange) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onTouch(note.id)
             var isDragging = false
             var cell = note.step to note.degree
-            val end = trackDrag { change ->
+            val canStretch = note.track == currentSelected && note.track.kind != TrackKind.DRUM
+            val end = trackDrag(holdMillis = if (canStretch) HOLD_MILLIS else null) { change ->
                 val moved = change.position - down.position
                 // Kleine Fingerbewegungen beim Antippen verschieben den Ton nicht
                 if (hypot(moved.x, moved.y) >= slop) isDragging = true
@@ -230,6 +250,7 @@ private fun Modifier.noteGestures(
                 }
                 true
             }
+            if (end == null) return stretchNote(note)
             if (isDragging || end - down.uptimeMillis >= TAP_MILLIS) return
             if (lastTapped == note.id && end - lastTapTime < DOUBLE_TAP_MILLIS) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -251,8 +272,8 @@ private fun Modifier.noteGestures(
                 val target = cell(change.position)
                 if (target != cell && !isDeleteZone(change.position.y)) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    for ((step, degree) in line(cell, target)) viewModel.paint(step, degree)
                     cell = target
-                    viewModel.paint(target.first, target.second)
                 }
                 true
             }
@@ -263,10 +284,23 @@ private fun Modifier.noteGestures(
             down.consume()
             viewModel.beginGesture()
             try {
-                val hit = findHitNote(currentNotes, currentSelected, 26.dp.toPx(), 14.dp.toPx()) {
-                    hypot(down.position.x - stepX(it.step), down.position.y - lineY(it.degree))
+                val cell = cellSize()
+                fun distance(x: Float, note: Note, radius: Float): Float {
+                    // Bei Akkorden muss auch die nächste Linie erreichbar bleiben
+                    val radiusY = if (note.track.isPolyphonic) minOf(radius, cell.height * 0.8f) else radius
+                    return hypot((down.position.x - x) / minOf(radius, cell.width * 0.7f), (down.position.y - lineY(note.degree)) / radiusY)
                 }
-                if (hit != null) dragNote(hit, down) else paintNotes(down)
+                val hit = findHitNote(currentNotes, currentSelected) {
+                    distance(stepX(it.step), it, (if (it.track == currentSelected) 26.dp else 14.dp).toPx())
+                }
+                val handle = currentNotes
+                    .filter { it.track == currentSelected && it.length > 1 && it.track.kind != TrackKind.DRUM }
+                    .firstOrNull { distance(stepX(it.endStep), it, 18.dp.toPx()) <= 1f }
+                when {
+                    hit != null && (handle == null || hit.track == currentSelected) -> dragNote(hit, down)
+                    handle != null -> stretchNote(handle)
+                    else -> paintNotes(down)
+                }
             } finally {
                 onTouch(null)
                 viewModel.endGesture()
@@ -275,12 +309,40 @@ private fun Modifier.noteGestures(
     }
 }
 
-/** Meldet Fingerbewegungen, bis der Finger abhebt oder [onMove] false liefert; Ergebnis ist die Endzeit. */
-private suspend fun AwaitPointerEventScope.trackDrag(onMove: (PointerInputChange) -> Boolean): Long {
+/** Felder auf dem Weg von [from] nach [to], ohne [from]: Auch schnelles Wischen lässt keine Lücken. */
+internal fun line(from: Pair<Int, Int>, to: Pair<Int, Int>): List<Pair<Int, Int>> {
+    val distance = abs(to.first - from.first)
+    if (distance <= 1) return listOf(to)
+    return (1..distance).map { i ->
+        val part = i / distance.toFloat()
+        from.first + (to.first - from.first) * i / distance to
+            (from.second + (to.second - from.second) * part).roundToInt()
+    }
+}
+
+/**
+ * Meldet Fingerbewegungen, bis der Finger abhebt oder [onMove] false liefert; Ergebnis ist die Endzeit
+ * oder null, wenn der Finger vorher [holdMillis] lang stillhielt.
+ */
+private suspend fun AwaitPointerEventScope.trackDrag(
+    holdMillis: Long? = null,
+    onMove: (PointerInputChange) -> Boolean
+): Long? {
+    var waitsForHold = holdMillis != null
+    var origin: Offset? = null
+    val deadline = if (holdMillis != null) currentEvent.changes.first().uptimeMillis + holdMillis else 0L
     while (true) {
-        val event = awaitPointerEvent()
+        val event = if (waitsForHold) {
+            val remaining = deadline - (currentEvent.changes.firstOrNull()?.uptimeMillis ?: deadline)
+            if (remaining <= 0) return null
+            withTimeoutOrNull(remaining) { awaitPointerEvent() } ?: return null
+        } else {
+            awaitPointerEvent()
+        }
         val change = event.changes.firstOrNull { it.pressed } ?: return event.changes.first().uptimeMillis
         change.consume()
+        val start = origin ?: change.previousPosition.also { origin = it }
+        if ((change.position - start).getDistance() >= 8.dp.toPx()) waitsForHold = false
         if (!onMove(change)) return change.uptimeMillis
     }
 }
@@ -288,3 +350,4 @@ private suspend fun AwaitPointerEventScope.trackDrag(onMove: (PointerInputChange
 private const val KICK_GLOW_MILLIS = 250f
 private const val TAP_MILLIS = 300L
 private const val DOUBLE_TAP_MILLIS = 350L
+private const val HOLD_MILLIS = 400L

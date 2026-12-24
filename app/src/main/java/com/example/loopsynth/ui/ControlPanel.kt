@@ -7,28 +7,21 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +40,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,39 +47,42 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.loopsynth.LoopUiState
 import com.example.loopsynth.LoopViewModel
-import com.example.loopsynth.music.Song
 import com.example.loopsynth.music.Style
 import com.example.loopsynth.music.Track
-import com.example.loopsynth.music.TrackKind
 import com.example.loopsynth.ui.theme.Palette
 import com.example.loopsynth.ui.theme.color
-import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-private enum class Tab(val symbol: String, val label: String, val description: String, val accent: Color) {
-    TRACKS("🎹", "Inst.", "Instrumente", Palette.Accent),
-    MICS("🎙️", "Töne", "Meine Töne", Track.MIC1.color),
-    EFFECTS("⚡", "FX", "Effekt-Pads", Palette.Tempo),
-    SONG("🎼", "Musik", "Skala, Takte und Swing", Track.BASS.color),
-    MIX("🎚️", "Mix", "Lautstärke und Solo", Track.SYNTH.color)
+private enum class Tab(val symbol: String, val label: String, val accent: Color) {
+    TRACKS("🎹", "Spuren", Palette.Accent),
+    MIX("🎚️", "Mix", Track.SYNTH.color),
+    SONG("🎼", "Song", Track.BASS.color),
+    EFFECTS("⚡", "Effekte", Palette.Tempo)
 }
 
-/** Bedienfeld unter dem Spielfeld: oben Transport und Werkzeuge, unten der Inhalt des gewählten Tabs. */
+/**
+ * Bedienfeld unter dem Spielfeld: oben Wiedergabe, Tabs und Werkzeuge, darunter der Inhalt des gewählten Tabs.
+ *
+ * @param isStacked Schmales Hochformat: Tabs und Inhalt verteilen sich auf mehrere Zeilen.
+ * @param isLarge Viel Platz wie auf Tablets: höhere Bedienflächen.
+ */
 @Composable
 internal fun ControlPanel(
     uiState: LoopUiState,
     viewModel: LoopViewModel,
+    isStacked: Boolean,
+    isLarge: Boolean,
     onRecord: (Track) -> Unit,
     onOpenSound: () -> Unit,
     onOpenLibrary: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var tab by rememberSaveable { mutableStateOf(Tab.TRACKS) }
-    LaunchedEffect(uiState.selected) {
-        if (uiState.selected.kind == TrackKind.SAMPLE && tab == Tab.TRACKS) tab = Tab.MICS
+    val tabs = @Composable { tabModifier: Modifier ->
+        TabRow(tab, uiState.solo.isNotEmpty(), tabModifier) { tab = it }
     }
     Surface(
-        modifier = modifier.fillMaxWidth().height(128.dp),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = Palette.Panel,
         border = BorderStroke(1.5.dp, Palette.Outline)
@@ -96,37 +91,22 @@ internal fun ControlPanel(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            BoxWithConstraints(Modifier.height(TouchSize)) {
-                // Je weniger Platz, desto weniger Beschriftungen und Knöpfe, damit der Tempo-Regler bedienbar bleibt
-                val isCompact = maxWidth < 795.dp
-                val isNarrow = maxWidth < 700.dp
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PlayButton(uiState.isPlaying, viewModel::togglePlay)
-                    TempoSlider(uiState.song.bpm, viewModel::setBpm, Modifier.weight(1f))
-                    TabRow(tab, uiState.solo.isNotEmpty(), isCompact, isNarrow) { tab = it }
-                    if (!isNarrow) {
-                        Spacer(Modifier.width(6.dp))
-                        IconTile(if (isCompact) "🎛️" else "🎛️ Sound", "Sound-Editor öffnen", onClick = onOpenSound)
-                        IconTile("📂", "Meine Loops: speichern, laden, exportieren", onClick = onOpenLibrary)
-                    }
-                    IconTile("↩️", "Rückgängig", enabled = uiState.canUndo, onClick = viewModel::undo)
-                    if (isNarrow) {
-                        MoreMenu(
-                            "🎛️ Sound-Editor" to onOpenSound,
-                            "📂 Meine Loops" to onOpenLibrary
-                        )
-                    }
-                    GrooveButton(uiState.song.style, viewModel::randomGroove)
-                    HoldToClearButton(viewModel::clearAll)
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlayButton(uiState.isPlaying, viewModel::togglePlay)
+                if (isStacked) Spacer(Modifier.weight(1f)) else tabs(Modifier.weight(1f).padding(horizontal = 6.dp))
+                IconTile("🎛️", "Klang der gewählten Spur einstellen", onClick = onOpenSound)
+                IconTile("📂", "Meine Loops: speichern, laden, exportieren", onClick = onOpenLibrary)
+                IconTile("↩️", "Rückgängig", enabled = uiState.canUndo, onClick = viewModel::undo)
+                GrooveButton(uiState.song.style, viewModel::randomGroove)
+                HoldToClearButton(viewModel::clearAll)
             }
-            Box(Modifier.fillMaxSize()) {
+            if (isStacked) tabs(Modifier.fillMaxWidth())
+            Box(Modifier.fillMaxWidth().height(if (isStacked) 176.dp else if (isLarge) 96.dp else 62.dp)) {
                 when (tab) {
-                    Tab.TRACKS -> TrackPanel(uiState, viewModel)
-                    Tab.MICS -> MicPanel(uiState, viewModel, onRecord)
-                    Tab.EFFECTS -> EffectPanel(uiState.effect, viewModel::setEffect)
-                    Tab.SONG -> SongPanel(uiState.song, viewModel)
-                    Tab.MIX -> MixerPanel(uiState, viewModel)
+                    Tab.TRACKS -> TrackPanel(uiState, viewModel, isStacked, onRecord)
+                    Tab.MIX -> MixerPanel(uiState, viewModel, isStacked)
+                    Tab.SONG -> SongPanel(uiState.song, viewModel, isStacked)
+                    Tab.EFFECTS -> EffectPanel(uiState.effect, viewModel::setEffect, isStacked)
                 }
             }
         }
@@ -147,45 +127,17 @@ private fun PlayButton(isPlaying: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TempoSlider(bpm: Int, onChange: (Int) -> Unit, modifier: Modifier) {
-    val haptic = LocalHapticFeedback.current
-    Column(
-        modifier = modifier.height(TouchSize).padding(horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Label("$bpm BPM", color = Palette.Tempo, size = 10.sp, weight = FontWeight.ExtraBold)
-        Slider(
-            value = bpm.toFloat(),
-            onValueChange = {
-                val value = it.roundToInt()
-                if (value != bpm) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onChange(value)
-                }
-            },
-            valueRange = Song.BPM.first.toFloat()..Song.BPM.last.toFloat(),
-            modifier = Modifier.fillMaxWidth().height(32.dp).semantics { contentDescription = "Tempo" },
-            colors = SliderDefaults.colors(
-                thumbColor = Palette.Tempo,
-                activeTrackColor = Palette.Tempo,
-                inactiveTrackColor = Palette.TrackInactive
-            )
-        )
-    }
-}
-
-@Composable
-private fun TabRow(selected: Tab, hasSolo: Boolean, isCompact: Boolean, isNarrow: Boolean, onSelect: (Tab) -> Unit) {
-    Row(Modifier.height(TouchSize).tile(RoundedCornerShape(14.dp), Color.Transparent, Palette.Outline)) {
+private fun TabRow(selected: Tab, hasSolo: Boolean, modifier: Modifier, onSelect: (Tab) -> Unit) {
+    Row(modifier.height(TouchSize).tile(RoundedCornerShape(14.dp), Color.Transparent, Palette.Outline)) {
         for (tab in Tab.entries) {
             val isSelected = tab == selected
             // Solo lässt andere Spuren schweigen; das soll auch in anderen Tabs auffallen
             val showSolo = tab == Tab.MIX && hasSolo
-            Box(
+            val color = if (isSelected) tab.accent else Color.White.copy(alpha = 0.7f)
+            Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxHeight()
-                    .widthIn(min = if (isNarrow) 44.dp else TouchSize)
                     .background(
                         when {
                             isSelected -> tab.accent.copy(alpha = 0.3f)
@@ -195,20 +147,15 @@ private fun TabRow(selected: Tab, hasSolo: Boolean, isCompact: Boolean, isNarrow
                     )
                     .tappable { onSelect(tab) }
                     .describe(
-                        tab.description,
+                        tab.label,
                         if (isSelected) "ausgewählt" else null,
                         if (showSolo) "Solo aktiv" else null
-                    )
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Label(
-                    // Nur der aktive Tab zeigt Text, damit der Tempo-Regler Platz behält
-                    if (isSelected && !isCompact) "${tab.symbol} ${tab.label}" else tab.symbol,
-                    color = if (isSelected) tab.accent else Color.White.copy(alpha = 0.7f),
-                    size = 11.sp,
-                    weight = FontWeight.ExtraBold
-                )
+                Label(tab.symbol, size = 15.sp)
+                Label(tab.label, color = color, size = 10.sp, weight = FontWeight.ExtraBold)
             }
         }
     }
@@ -244,26 +191,6 @@ private fun GrooveButton(current: Style?, onRoll: (Style) -> Unit) {
                     onClick = {
                         expanded = false
                         onRoll(style)
-                    }
-                )
-            }
-        }
-    }
-}
-
-/** Ersetzt auf schmalen Displays mehrere Knöpfe. */
-@Composable
-private fun MoreMenu(vararg actions: Pair<String, () -> Unit>) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        IconTile("⋮", "Weitere Funktionen") { expanded = true }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            for ((label, action) in actions) {
-                DropdownMenuItem(
-                    text = { Label(label, size = 14.sp) },
-                    onClick = {
-                        expanded = false
-                        action()
                     }
                 )
             }

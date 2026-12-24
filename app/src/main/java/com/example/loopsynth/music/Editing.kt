@@ -27,6 +27,10 @@ fun Song.cycleIntensity(id: Long): Song = change(id) { note ->
     note.copy(intensity = levels.firstOrNull { it > note.intensity + 0.01f } ?: levels.first())
 }
 
+/** Hält einen Ton [length] Schritte; ohne Vorgabe ([Note.NATURAL_LENGTH]) bestimmt das Instrument die Dauer. */
+fun Song.withLength(id: Long, length: Int): Song =
+    change(id) { it.copy(length = length.coerceIn(Note.NATURAL_LENGTH, Note.MAX_LENGTH)) }
+
 fun Song.remove(id: Long): Song = copy(notes = notes.filter { it.id != id })
 
 /** Entfernt alle Töne einer Spur in einem Takt. */
