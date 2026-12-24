@@ -86,7 +86,7 @@ internal fun SequencerCanvas(
         }
         if (uiState.selected.isTonal) {
             val transpose = uiState.selected.octave * 12 + uiState.selectedSound.pitch.roundToInt()
-            NoteLabels(remember(song.scale, transpose) { Tuning.noteLabels(song.scale, transpose) })
+            NoteLabels(remember(song.scale, song.root, transpose) { Tuning.noteLabels(song.scale, song.root, transpose) })
         }
         Canvas(Modifier.fillMaxSize()) {
             display.frameTime // Jedes Bild neu zeichnen, solange etwas klingt

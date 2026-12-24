@@ -44,6 +44,7 @@ import com.example.loopsynth.music.Scale
 import com.example.loopsynth.music.Song
 import com.example.loopsynth.music.Swing
 import com.example.loopsynth.music.Track
+import com.example.loopsynth.music.Tuning
 import com.example.loopsynth.ui.theme.Palette
 import com.example.loopsynth.ui.theme.color
 
@@ -132,8 +133,8 @@ internal fun TrackPanel(uiState: LoopUiState, viewModel: LoopViewModel) = PanelR
                 Label("🔇", Modifier.align(Alignment.TopEnd).padding(4.dp), size = 10.sp)
             } else {
                 if (uiState.selected == track) {
-                    CornerButton("+", "${track.label}-Pattern erzeugen", track.color, Modifier.align(Alignment.TopStart)) {
-                        viewModel.fillTrack(track)
+                    CornerButton("+", "${track.label} passend zum Loop erzeugen", track.color, Modifier.align(Alignment.TopStart)) {
+                        viewModel.composeTrack(track)
                     }
                 }
                 if (uiState.visibleNotes.any { it.track == track }) {
@@ -238,26 +239,29 @@ internal fun EffectPanel(active: LiveEffect?, onChange: (LiveEffect?) -> Unit) =
     }
 }
 
-/** Skala, Loop-Länge und Swing. */
+/** Skala, Grundton, Loop-Länge und Swing. */
 @Composable
 internal fun SongPanel(song: Song, viewModel: LoopViewModel) = Row(
     modifier = Modifier.fillMaxSize(),
     horizontalArrangement = Arrangement.spacedBy(10.dp)
 ) {
+    Setting("Grundton", Track.SYNTH.color, 0.7f) {
+        Picker("Grundton", (0..11).toList(), song.root, Tuning::rootName, it, Track.SYNTH.color, viewModel::setRoot)
+    }
     Setting("Skala", Track.BASS.color) {
-        Segments("Skala", Scale.entries, song.scale, Scale::label, it, Track.BASS.color, viewModel::setScale)
+        Picker("Skala", Scale.entries, song.scale, Scale::label, it, Track.BASS.color, viewModel::setScale)
     }
     Setting("Takte", Palette.Accent) {
         Segments("Takte", Song.BAR_OPTIONS, song.bars, Int::toString, it, Palette.Accent, viewModel::setBars)
     }
-    Setting("Swing", Palette.Tempo) {
+    Setting("Swing", Palette.Tempo, 1.4f) {
         Segments("Swing", Swing.entries, song.swing, Swing::label, it, Palette.Tempo, viewModel::setSwing)
     }
 }
 
 @Composable
-private fun RowScope.Setting(title: String, accent: Color, content: @Composable (Modifier) -> Unit) {
-    Column(Modifier.weight(1f).fillMaxHeight()) {
+private fun RowScope.Setting(title: String, accent: Color, weight: Float = 1f, content: @Composable (Modifier) -> Unit) {
+    Column(Modifier.weight(weight).fillMaxHeight()) {
         Label(title, color = accent, size = 9.sp)
         content(Modifier.weight(1f).fillMaxWidth())
     }

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.example.loopsynth.LoopUiState
 import com.example.loopsynth.LoopViewModel
 import com.example.loopsynth.music.Song
+import com.example.loopsynth.music.Style
 import com.example.loopsynth.music.Track
 import com.example.loopsynth.music.TrackKind
 import com.example.loopsynth.ui.theme.Palette
@@ -112,12 +113,10 @@ internal fun ControlPanel(
                     if (isNarrow) {
                         MoreMenu(
                             "🎛️ Sound-Editor" to onOpenSound,
-                            "📂 Meine Loops" to onOpenLibrary,
-                            "🎲 Zufalls-Groove" to viewModel::randomGroove
+                            "📂 Meine Loops" to onOpenLibrary
                         )
-                    } else {
-                        IconTile("🎲", "Zufälligen Groove erzeugen", onClick = viewModel::randomGroove)
                     }
+                    GrooveButton(uiState.song.style, viewModel::randomGroove)
                     HoldToClearButton(viewModel::clearAll)
                 }
             }
@@ -209,6 +208,43 @@ private fun TabRow(selected: Tab, hasSolo: Boolean, isCompact: Boolean, isNarrow
                     color = if (isSelected) tab.accent else Color.White.copy(alpha = 0.7f),
                     size = 11.sp,
                     weight = FontWeight.ExtraBold
+                )
+            }
+        }
+    }
+}
+
+/** 🎲: Tippen zeigt die Stile, langes Drücken würfelt gleich im aktuellen Stil. */
+@Composable
+private fun GrooveButton(current: Style?, onRoll: (Style) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    Box {
+        Box(
+            modifier = Modifier
+                .size(TouchSize)
+                .tile(RoundedCornerShape(12.dp), Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.3f))
+                .tappable(
+                    longClickLabel = "Im selben Stil neu würfeln",
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (current != null) onRoll(current) else expanded = true
+                    },
+                    onClick = { expanded = true }
+                )
+                .describe("Neuen Groove erzeugen, Stil wählen", current?.label),
+            contentAlignment = Alignment.Center
+        ) { Label("🎲", size = 18.sp) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (style in Style.entries) {
+                DropdownMenuItem(
+                    text = {
+                        Label("${style.symbol} ${style.label}", color = if (style == current) Palette.Accent else Color.White, size = 14.sp)
+                    },
+                    onClick = {
+                        expanded = false
+                        onRoll(style)
+                    }
                 )
             }
         }

@@ -23,6 +23,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
@@ -162,6 +168,43 @@ internal fun <T> Segments(
                     label(option),
                     color = if (isSelected) Color.White else Color.White.copy(alpha = 0.7f),
                     weight = FontWeight.ExtraBold
+                )
+            }
+        }
+    }
+}
+
+/** Auswahl aus vielen Möglichkeiten: zeigt die aktuelle und öffnet beim Antippen eine Liste. */
+@Composable
+internal fun <T> Picker(
+    title: String,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    modifier: Modifier = Modifier,
+    accent: Color = Palette.Accent,
+    onSelect: (T) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .tile(RoundedCornerShape(12.dp), accent.copy(alpha = 0.2f), accent.copy(alpha = 0.5f))
+            .tappable { expanded = true }
+            .describe("$title ${label(selected)}, ändern"),
+        contentAlignment = Alignment.Center
+    ) {
+        Label("${label(selected)} ▾", weight = FontWeight.ExtraBold)
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (option in options) {
+                DropdownMenuItem(
+                    text = {
+                        Label(label(option), color = if (option == selected) accent else Color.White, size = 14.sp)
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    }
                 )
             }
         }

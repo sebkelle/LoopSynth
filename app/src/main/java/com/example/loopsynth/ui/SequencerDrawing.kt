@@ -94,9 +94,12 @@ internal fun DrawScope.drawTrack(track: Track, notes: List<Note>, isSelected: Bo
     val focus = if (isSelected) 1f else 0.45f
     val lineAlpha = if (isSilent) 0.25f else focus
     val dashes = if (isSilent) PathEffect.dashPathEffect(floatArrayOf(14f, 14f)) else null
-    val path = curve(notes.map { center(it) })
+    // Bei Akkorden läuft die Linie durch den obersten Ton
+    val melody = notes.groupBy { it.step }.values.map { chord -> chord.maxBy { it.degree } }
+    val path = curve(melody.map { center(it) })
     drawPath(path, track.color.copy(alpha = 0.25f * lineAlpha), style = Stroke(8.dp.toPx(), cap = StrokeCap.Round, pathEffect = dashes))
     drawPath(path, track.color.copy(alpha = 0.9f * lineAlpha), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, pathEffect = dashes))
+    if (isSelected && !isSilent) notes.forEach { drawLength(it) }
     for (note in notes) {
         val isTouched = note.id == touched
         drawNote(note, scale = 1f, isTouched, isSilent, focus)
@@ -105,6 +108,14 @@ internal fun DrawScope.drawTrack(track: Track, notes: List<Note>, isSelected: Bo
             drawCircle(Color.White.copy(alpha = 0.35f), 21.dp.toPx(), center(note), style = Stroke(1.dp.toPx()))
         }
     }
+}
+
+/** Balken über die Schritte, die ein Ton gehalten wird. */
+private fun DrawScope.drawLength(note: Note) {
+    if (note.length <= 1) return
+    val start = center(note)
+    val end = gridX((note.step + note.length).coerceAtMost(Song.STEPS) / 16f, size.width)
+    drawLine(note.track.color.copy(alpha = 0.55f), start, start.copy(x = end), 7.dp.toPx(), StrokeCap.Round)
 }
 
 private fun DrawScope.drawNote(note: Note, scale: Float, isTouched: Boolean, isSilent: Boolean, focus: Float) {

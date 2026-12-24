@@ -1,17 +1,24 @@
 package com.example.loopsynth.music
 
-/** Setzt einen Ton; liegt auf dem Schritt schon einer derselben Spur, wird nur seine Höhe geändert. */
-fun Song.paint(track: Track, bar: Int, step: Int, degree: Int): Song {
-    val existing = notes.find { it.track == track && it.bar == bar && it.step == step }
+/**
+ * Setzt einen Ton. Liegt auf dem Schritt schon einer derselben Spur, entsteht ein Akkord; einstimmige Spuren
+ * und Töne aus [stroke] (den gerade gemalten) ändern stattdessen ihre Höhe.
+ */
+fun Song.paint(track: Track, bar: Int, step: Int, degree: Int, stroke: Set<Long> = emptySet()): Song {
+    val onStep = notes.filter { it.track == track && it.bar == bar && it.step == step }
+    if (onStep.any { it.degree == degree }) return this
+    val changed = onStep.find { !track.isPolyphonic || it.id in stroke }
         ?: return copy(notes = notes + Note(track, bar, step, degree))
-    return change(existing.id) { it.copy(degree = degree) }
+    return change(changed.id) { it.copy(degree = degree) }
 }
 
-/** Verschiebt einen Ton. Ist der neue Schritt in seiner Spur belegt, ändert sich nur die Höhe. */
+/** Verschiebt einen Ton. Ist sein neuer Platz belegt, bleibt er auf seinem Schritt oder ganz stehen. */
 fun Song.move(id: Long, step: Int, degree: Int): Song {
     val note = notes.find { it.id == id } ?: return this
-    val occupied = notes.any { it.id != id && it.track == note.track && it.bar == note.bar && it.step == step }
-    return change(id) { it.copy(step = if (occupied) it.step else step, degree = degree) }
+    val others = notes.filter { it.id != id && it.track == note.track && it.bar == note.bar }
+    fun isFree(newStep: Int) = others.none { it.step == newStep && (!note.track.isPolyphonic || it.degree == degree) }
+    val target = listOf(step, note.step).firstOrNull(::isFree) ?: return this
+    return change(id) { it.copy(step = target, degree = degree) }
 }
 
 /** Schaltet die Lautstärke eines Tons weiter: mittel → laut → leise. */
@@ -22,9 +29,19 @@ fun Song.cycleIntensity(id: Long): Song = change(id) { note ->
 
 fun Song.remove(id: Long): Song = copy(notes = notes.filter { it.id != id })
 
-/** Ersetzt alle Töne einer Spur in einem Takt. */
-fun Song.withTrack(track: Track, bar: Int, newNotes: List<Note>): Song =
-    copy(notes = notes.filter { it.track != track || it.bar != bar } + newNotes)
+/** Entfernt alle Töne einer Spur in einem Takt. */
+fun Song.withoutTrack(track: Track, bar: Int): Song = copy(notes = notes.filter { it.track != track || it.bar != bar })
+
+/** Ersetzt alle Töne einer Spur. */
+fun Song.withTrack(track: Track, newNotes: List<Note>): Song = copy(notes = notes.filter { it.track != track } + newNotes)
+
+/** Wechselt die Skala. Hat die neue mehr oder weniger Töne, rückt jeder Ton auf die nächstgelegene Linie. */
+fun Song.withScale(newScale: Scale): Song {
+    if (newScale.size == scale.size) return copy(scale = newScale)
+    val degrees = (0 until Song.DEGREES).map { newScale.nearestDegree(scale.semitone(it)) }
+    val moved = notes.map { if (it.track.kind == TrackKind.DRUM) it else it.copy(degree = degrees[it.degree]) }
+    return copy(scale = newScale, notes = moved.distinctBy { listOf(it.track, it.bar, it.step, it.degree) })
+}
 
 /** Beim Verlängern wird der bisherige Loop in die neuen Takte kopiert, beim Verkürzen entfallen die hinteren. */
 fun Song.withBars(newBars: Int): Song {

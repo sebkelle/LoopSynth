@@ -19,8 +19,12 @@ internal class VoiceContext(val random: Random = Random.Default) {
     fun noise(): Float = random.nextFloat() * 2f - 1f
 }
 
-/** Ein klingender Ton. Unterklassen liefern in [sample] ein Sample zur Zeit [time]. */
-internal abstract class Voice(protected val context: VoiceContext) {
+/**
+ * Ein klingender Ton. Unterklassen liefern in [sample] ein Sample zur Zeit [time].
+ *
+ * @param dampAfter Sekunden, nach denen ein ausklingender Ton abgedämpft wird.
+ */
+internal abstract class Voice(protected val context: VoiceContext, private val dampAfter: Float = Float.MAX_VALUE) {
     var startOffset = 0
 
     /** Sekunden seit dem Anschlag; mit gebremstem Band vergeht sie langsamer. */
@@ -37,7 +41,7 @@ internal abstract class Voice(protected val context: VoiceContext) {
     private var fadeStep = 0f
 
     val hasStarted: Boolean get() = time > 0f
-    val isFinished: Boolean get() = time >= duration || fade <= 0f
+    val isFinished: Boolean get() = time >= duration || fade <= 0f || time - dampAfter > DAMP_SECONDS * 6f
 
     /** Lässt den Ton innerhalb weniger Millisekunden verstummen. */
     fun stop() {
@@ -53,7 +57,8 @@ internal abstract class Voice(protected val context: VoiceContext) {
         startOffset = 0
         for (i in first until AudioEngine.BLOCK_FRAMES) {
             if (isFinished) return
-            val gain = fade * min(1f, (duration - time) / END_FADE_SECONDS)
+            val damping = if (time > dampAfter) decay(time - dampAfter, DAMP_SECONDS) else 1f
+            val gain = fade * damping * min(1f, (duration - time) / END_FADE_SECONDS)
             val value = sample() * gain
             buffer.left[i] += value + side * gain
             buffer.right[i] += value - side * gain
@@ -64,6 +69,7 @@ internal abstract class Voice(protected val context: VoiceContext) {
 
     private companion object {
         const val END_FADE_SECONDS = 0.02f
+        const val DAMP_SECONDS = 0.05f
     }
 }
 
@@ -74,10 +80,20 @@ internal class Strike(song: Song, note: Note, val sound: Sound) {
     val intensity = note.intensity
     val length = sound.length
 
+    /** Eingestellte Haltezeit in Sekunden; null heißt: so lange, wie es für das Instrument typisch ist. */
+    private val held = if (note.length == Note.NATURAL_LENGTH) null else note.length * 15f / song.bpm * length
+    val dampAfter = held ?: Float.MAX_VALUE
+
+    /** Haltezeit eines Instruments, das ohne Vorgabe [natural] Sekunden klingt. */
+    fun gate(natural: Float): Float = held ?: (natural * length)
+
+    /** Abklingzeit eines angeschlagenen Tons; lang gehaltene Töne verklingen langsamer. */
+    fun ring(natural: Float): Float = max(natural * length, (held ?: 0f) / 2.5f)
+
     /** Höhe einer Trommel: 0 (tief) bis 1 (hoch). */
     val height = note.degree / (Song.DEGREES - 1f)
     val pitch = semitones(sound.pitch)
-    val frequency = Tuning.frequency(song.scale, note.degree) * semitones(note.track.octave * 12f) * pitch
+    val frequency = Tuning.frequency(song.scale, song.root, note.degree) * semitones(note.track.octave * 12f) * pitch
 }
 
 /** Baut die Stimme für [note]; null, wenn es für eine 🎙️-Spur noch keine Aufnahme gibt. */
@@ -102,7 +118,7 @@ internal fun createVoice(song: Song, note: Note, samples: SampleStore, context: 
         Track.PAD -> if (sound.variant == 2) GlassPad(strike, context) else StringPad(strike, isBright = sound.variant == 1, context)
         Track.MIC1, Track.MIC2, Track.MIC3, Track.MIC4 -> {
             val sample = samples[note.track] ?: return null
-            SamplePlayer(strike, sample, semitones(song.scale.semitone(note.degree) - 12 + sample.tuning), context)
+            SamplePlayer(strike, sample, semitones(song.scale.semitone(note.degree) + Tuning.rootShift(song.root) - 12 + sample.tuning), context)
         }
     }
 }
@@ -246,7 +262,7 @@ private class WarmBass(private val strike: Strike, context: VoiceContext) : Voic
     private val sine = Oscillator()
     private val saw = Oscillator()
     private val filter = Filter()
-    private val hold = Hold(0.004f, 0.30f * strike.length, 0.05f)
+    private val hold = Hold(0.004f, strike.gate(0.30f), 0.05f)
     override val duration = hold.duration
 
     override fun sample(): Float {
@@ -254,7 +270,7 @@ private class WarmBass(private val strike: Strike, context: VoiceContext) : Voic
         // Obertöne machen die Tonhöhe auch dort hörbar, wo der Grundton fehlt
         filter.set(min(strike.frequency * 8f, 2000f) + 2200f * strike.intensity * decay(time, 0.06f), 0.35f)
         val value = sine.sine(frequency) * 0.4f + filter.low(saw.saw(frequency)) * 0.75f
-        return tanh(value * 1.5f) * 0.52f * hold.level(time) * decay(time, 0.7f * strike.length) * strike.level
+        return tanh(value * 1.5f) * 0.52f * hold.level(time) * decay(time, strike.ring(0.7f)) * strike.level
     }
 }
 
@@ -263,7 +279,7 @@ private class SawBass(private val strike: Strike, context: VoiceContext) : Voice
     private val second = Oscillator(0.5f)
     private val sub = Oscillator()
     private val filter = Filter()
-    private val hold = Hold(0.003f, 0.26f * strike.length, 0.04f)
+    private val hold = Hold(0.003f, strike.gate(0.26f), 0.04f)
     override val duration = hold.duration
 
     override fun sample(): Float {
@@ -276,9 +292,9 @@ private class SawBass(private val strike: Strike, context: VoiceContext) : Voice
 }
 
 /** Langer, tiefer Ton mit kurzem Anschlag, wie aus einer alten Drum-Maschine. */
-private class SubBass(private val strike: Strike, context: VoiceContext) : Voice(context) {
+private class SubBass(private val strike: Strike, context: VoiceContext) : Voice(context, strike.dampAfter) {
     private val body = Oscillator()
-    private val seconds = 0.42f * strike.length
+    private val seconds = strike.ring(0.42f)
     override val duration = seconds * 5f
 
     override fun sample(): Float {
@@ -289,13 +305,13 @@ private class SubBass(private val strike: Strike, context: VoiceContext) : Voice
     }
 }
 
-private class Pluck(private val strike: Strike, context: VoiceContext) : Voice(context) {
+private class Pluck(private val strike: Strike, context: VoiceContext) : Voice(context, strike.dampAfter) {
     private val first = Oscillator()
     private val second = Oscillator(0.3f)
     private val third = Oscillator(0.6f)
     private val filter = Filter()
     private val sideFilter = Filter()
-    private val seconds = 0.26f * strike.length
+    private val seconds = strike.ring(0.26f)
     override val duration = seconds * 5f
 
     override fun sample(): Float {
@@ -312,11 +328,11 @@ private class Pluck(private val strike: Strike, context: VoiceContext) : Voice(c
 }
 
 /** FM-Glocke: Ein Oszillator verbiegt den anderen; das Metallische verklingt zuerst. */
-private class Bell(private val strike: Strike, context: VoiceContext) : Voice(context) {
+private class Bell(private val strike: Strike, context: VoiceContext) : Voice(context, strike.dampAfter) {
     private val carrier = Oscillator()
     private val modulator = Oscillator()
     private val detuned = Oscillator()
-    private val seconds = 0.5f * strike.length
+    private val seconds = strike.ring(0.5f)
     override val duration = seconds * 5f
 
     override fun sample(): Float {
@@ -332,7 +348,7 @@ private class Lead(private val strike: Strike, context: VoiceContext) : Voice(co
     private val saws = Array(3) { Oscillator(it * 0.31f) }
     private val filter = Filter()
     private val sideFilter = Filter()
-    private val hold = Hold(0.008f, 0.22f * strike.length, 0.09f * strike.length)
+    private val hold = Hold(0.008f, strike.gate(0.22f), 0.09f * strike.length)
     override val duration = hold.duration
 
     override fun sample(): Float {
@@ -366,11 +382,12 @@ private enum class MalletModel(
     KALIMBA(floatArrayOf(1f, 3f, 5.95f), floatArrayOf(0.75f, 0.26f, 0.2f), floatArrayOf(0.36f, 0.16f, 0.05f), 0.3f, 0f)
 }
 
-private class Mallet(private val strike: Strike, private val model: MalletModel, context: VoiceContext) : Voice(context) {
+private class Mallet(private val strike: Strike, private val model: MalletModel, context: VoiceContext) : Voice(context, strike.dampAfter) {
     private val bars = Array(3) { Oscillator() }
     private val knock = Filter().apply { set(1800f, 0.5f) }
     // Lange Stäbe klingen länger als kurze
-    private val scale = strike.length * sqrt(262f / strike.frequency.coerceIn(100f, 1200f))
+    private val register = sqrt(262f / strike.frequency.coerceIn(100f, 1200f))
+    private val scale = strike.ring(model.seconds[0]) / model.seconds[0] * register
     override val duration = model.seconds[0] * scale * 5f
 
     override fun sample(): Float {
@@ -392,7 +409,7 @@ private class StringPad(private val strike: Strike, private val isBright: Boolea
     private val saws = Array(6) { Oscillator((it * 0.37f) % 1f) }
     private val filter = Filter()
     private val sideFilter = Filter()
-    private val hold = Hold(if (isBright) 0.07f else 0.14f, 1.1f * strike.length, 0.28f * strike.length)
+    private val hold = Hold(if (isBright) 0.07f else 0.14f, strike.gate(1.1f), 0.28f * strike.length)
     override val duration = hold.duration
 
     override fun sample(): Float {
@@ -420,7 +437,7 @@ private class StringPad(private val strike: Strike, private val isBright: Boolea
 /** Gläserne Fläche aus reinen Tönen, die gegeneinander schweben. */
 private class GlassPad(private val strike: Strike, context: VoiceContext) : Voice(context) {
     private val partials = Array(8) { Oscillator((it * 0.29f) % 1f) }
-    private val hold = Hold(0.09f, 1.1f * strike.length, 0.4f * strike.length)
+    private val hold = Hold(0.09f, strike.gate(1.1f), 0.4f * strike.length)
     override val duration = hold.duration
 
     override fun sample(): Float {
@@ -445,7 +462,7 @@ private class GlassPad(private val strike: Strike, context: VoiceContext) : Voic
 }
 
 /** Spielt eine Aufnahme schneller oder langsamer ab; [speed] 1 ist die Originalhöhe. */
-private class SamplePlayer(private val strike: Strike, sample: Sample, speed: Float, context: VoiceContext) : Voice(context) {
+private class SamplePlayer(private val strike: Strike, sample: Sample, speed: Float, context: VoiceContext) : Voice(context, strike.dampAfter) {
     private val data = sample.data
     private val rate = speed * strike.pitch * MicRecorder.RATE / RATE
     private val seconds = data.size / rate / RATE

@@ -22,7 +22,8 @@ import com.example.loopsynth.ui.theme.Palette
 private val Hints = listOf(
     "👆 Tippen setzt einen Ton, Wischen malt eine Linie",
     "✋ Ziehen verschiebt einen Ton, Antippen ändert die Lautstärke, Doppeltippen löscht ihn",
-    "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen, ⚡ Effekte, 🎼 Skala, Takte, Swing und 🎚️ Lautstärke",
+    "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen, ⚡ Effekte, 🎼 Tonart, Takte, Swing und 🎚️ Lautstärke",
+    "🎲 komponiert einen Groove in deinem Stil, ＋ ein einzelnes Instrument dazu",
     "📂 speichert deine Loops und exportiert sie als Audio",
     "🔇 Instrument lange drücken schaltet es stumm"
 )

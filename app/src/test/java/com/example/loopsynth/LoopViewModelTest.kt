@@ -55,6 +55,7 @@ class LoopViewModelTest {
     @Test
     fun extendingCopiesTheLoopAndUndoRestoresLength() {
         val vm = viewModel()
+        vm.setBars(1)
         val before = vm.song
         vm.setBars(2)
         assertEquals(before.notes.size * 2, vm.song.notes.size)
@@ -82,11 +83,12 @@ class LoopViewModelTest {
         val changes = listOf<(LoopViewModel) -> Unit>(
             { it.setBpm(95) },
             { it.setScale(Scale.JAPANESE) },
+            { it.setRoot(5) },
             { it.setSwing(Swing.STRONG) },
             { it.toggleMute(Track.SNARE) },
             { it.setVolume(Track.BASS, 0.4f) },
             { it.setSound(Sound(reverb = 0.5f)) },
-            { it.fillTrack(Track.PAD) },
+            { it.composeTrack(Track.PAD) },
             { it.randomGroove() }
         )
         val history = mutableListOf(vm.state.document)
@@ -105,14 +107,15 @@ class LoopViewModelTest {
     @Test
     fun draggingASliderIsOneUndoStep() {
         val vm = viewModel()
-        for (bpm in 111..140) vm.setBpm(bpm)
+        val before = vm.song.bpm
+        for (bpm in 60..140) vm.setBpm(bpm)
         vm.setVolume(Track.KICK, 0.5f)
         vm.setVolume(Track.KICK, 0.3f)
         vm.undo()
         assertEquals(1f, vm.song.volume(Track.KICK))
         assertEquals(140, vm.song.bpm)
         vm.undo()
-        assertEquals(110, vm.song.bpm)
+        assertEquals(before, vm.song.bpm)
         assertFalse(vm.state.canUndo)
     }
 
@@ -149,6 +152,7 @@ class LoopViewModelTest {
     @Test
     fun loadingReplacesEverythingAndUndoBringsItBack() {
         val vm = viewModel()
+        vm.setBars(1)
         vm.setBpm(80)
         vm.setVolume(Track.BASS, 0.5f)
         vm.setSound(Sound(drive = 0.7f))
@@ -160,7 +164,7 @@ class LoopViewModelTest {
         assertNull("a new groove must not overwrite the saved loop", vm.state.document.name)
         vm.setBars(4)
         vm.setViewBar(3)
-        vm.setBpm(140)
+        vm.setBpm(139)
         vm.toggleSolo(Track.SNARE)
         val changed = vm.state.document
 
@@ -218,6 +222,30 @@ class LoopViewModelTest {
         assertEquals(0.3f, vm.state.selectedSound.chorus)
         vm.deletePreset("Mega_Bass")
         assertTrue(viewModel(store).state.presets.isEmpty())
+    }
+
+    @Test
+    fun tonalTracksPlayChords() {
+        val vm = viewModel()
+        vm.clearAll()
+        vm.select(Track.PAD)
+        for (degree in listOf(2, 4, 6)) { // Dreimal antippen
+            vm.beginGesture()
+            vm.paint(0, degree)
+            vm.endGesture()
+        }
+        vm.beginGesture() // Eine Wischbewegung nach oben bleibt ein Ton
+        for (degree in 0..3) vm.paint(8, degree)
+        vm.endGesture()
+        assertEquals(listOf(0 to 2, 0 to 4, 0 to 6, 8 to 3), vm.song.notes.map(Note::position))
+
+        vm.select(Track.BASS)
+        for (degree in listOf(2, 4)) {
+            vm.beginGesture()
+            vm.paint(0, degree)
+            vm.endGesture()
+        }
+        assertEquals(4, vm.song.notes.single { it.track == Track.BASS }.degree)
     }
 
     @Test

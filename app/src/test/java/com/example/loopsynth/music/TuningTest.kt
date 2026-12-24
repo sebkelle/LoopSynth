@@ -8,7 +8,7 @@ class TuningTest {
     @Test
     fun everyLinePlaysItsExactScaleNote() {
         for (scale in Scale.entries) for (degree in 0..9) {
-            val freq = Tuning.frequency(scale, degree)
+            val freq = Tuning.frequency(scale, 0, degree)
             val semitones = 12f * log2(freq / 130.81f)
             assertEquals("scale=$scale degree=$degree", scale.semitone(degree).toFloat(), semitones, 0.01f)
         }

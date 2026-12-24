@@ -44,6 +44,9 @@ enum class Track(
     MIC3("🎙️ 3", "🎙️", 0xFFFFAB40, TrackKind.SAMPLE, -0.3f, emptyList(), Sound(brightness = 1f)),
     MIC4("🎙️ 4", "🎙️", 0xFFEA80FC, TrackKind.SAMPLE, 0.3f, emptyList(), Sound(brightness = 1f));
 
+    /** Ob auf einem Schritt mehrere Töne zugleich klingen können. */
+    val isPolyphonic: Boolean get() = kind != TrackKind.DRUM && this != BASS
+
     companion object {
         val INSTRUMENTS = entries.filter { it.kind != TrackKind.SAMPLE }
         val MICS = entries.filter { it.kind == TrackKind.SAMPLE }

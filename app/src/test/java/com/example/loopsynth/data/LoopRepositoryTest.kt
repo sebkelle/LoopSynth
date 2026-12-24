@@ -6,6 +6,7 @@ import com.example.loopsynth.music.Note
 import com.example.loopsynth.music.Scale
 import com.example.loopsynth.music.Song
 import com.example.loopsynth.music.Sound
+import com.example.loopsynth.music.Style
 import com.example.loopsynth.music.Swing
 import com.example.loopsynth.music.Track
 import kotlin.random.Random
@@ -22,8 +23,8 @@ class LoopRepositoryTest {
     @Test
     fun songSurvivesRoundTrip() {
         val song = Song(
-            notes = Groove.generate(Scale.MINOR, 4, Random(1)),
-            bars = 4, bpm = 95, scale = Scale.MINOR, swing = Swing.STRONG,
+            notes = Groove.generate(Song(bars = 4), Style.LO_FI, Random(1)).notes,
+            bars = 4, bpm = 95, scale = Scale.MINOR, root = 9, style = Style.LO_FI, swing = Swing.STRONG,
             muted = setOf(Track.HIHAT, Track.MARIMBA),
             volumes = mapOf(Track.BASS to 0.5f, Track.MIC4 to 1.5f),
             sounds = mapOf(Track.KICK to Sound(drive = 0.4f), Track.SYNTH to Sound(pitch = -12f, reverb = 1f, echo = 0.3f, variant = 2))
@@ -36,10 +37,16 @@ class LoopRepositoryTest {
     @Test
     fun unknownEntriesAreIgnoredAndBrokenTextIsRejected() {
         val text = SongFormat.encode(Song(bpm = 80))
-        assertEquals(80, SongFormat.decode("$text\nfuture=1;2")!!.bpm)
+        assertEquals(80, SongFormat.decode("$text\nfuture=1;2\nstyle=POLKA")!!.bpm)
         for (broken in listOf("", "kaputt", "v1;1;110;0;0;\n0;abc", "v2\nbars=3", "$text\nnote=KICK;1;0;0;1")) {
             assertNull(broken, SongFormat.decode(broken))
         }
+    }
+
+    @Test
+    fun loopFromVersion15Loads() {
+        val song = SongFormat.decode("v2\nbars=1\nbpm=99\nscale=MINOR\nswing=LIGHT\nnote=PAD;0;4;7;0.8")!!
+        assertEquals(Song(listOf(note(Track.PAD, 0, 4, 7, 0.8f)), 1, 99, Scale.MINOR, swing = Swing.LIGHT), song.withoutIds())
     }
 
     /** Wörtlich so hat Version 1.3 gespeichert. */

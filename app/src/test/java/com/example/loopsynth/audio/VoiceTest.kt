@@ -23,9 +23,12 @@ class VoiceTest {
 
     /** Linker Kanal eines einzelnen Tons ohne Effekte. */
     private fun render(track: Track, sound: Sound = dry, degree: Int = 5, seconds: Int = 4, samples: SampleStore = SampleStore()): FloatArray {
-        val song = Song().withSound(track, sound)
+        return render(Song().withSound(track, sound), Note(track, bar = 0, step = 0, degree), seconds, samples)
+    }
+
+    private fun render(song: Song, note: Note, seconds: Int, samples: SampleStore = SampleStore()): FloatArray {
         val mixer = Mixer(samples, Random(1))
-        mixer.play(song, Note(track, bar = 0, step = 0, degree))
+        mixer.play(song, note)
         val block = ShortArray(AudioEngine.BLOCK_FRAMES * 2)
         val out = FloatArray(seconds * AudioEngine.SAMPLE_RATE / AudioEngine.BLOCK_FRAMES * AudioEngine.BLOCK_FRAMES)
         for (start in out.indices step AudioEngine.BLOCK_FRAMES) {
@@ -53,7 +56,7 @@ class VoiceTest {
     fun tonalInstrumentsAreInTune() {
         for (track in Track.INSTRUMENTS.filter { it.kind == TrackKind.TONAL }) for (variant in 0..2) for (degree in listOf(2, 5)) {
             val pcm = render(track, dry.copy(variant = variant), degree).copyOfRange(4000, 22000)
-            val expected = Tuning.frequency(Scale.MAJOR, degree) * if (track == Track.BASS) 0.5f else 1f
+            val expected = Tuning.frequency(Scale.MAJOR, 0, degree) * if (track == Track.BASS) 0.5f else 1f
             val heard = detectPitch(pcm, AudioEngine.SAMPLE_RATE)
             val name = "${track.label} ${track.variants[variant]} $degree"
             assertNotNull(name, heard)
@@ -70,9 +73,24 @@ class VoiceTest {
             for (degree in listOf(4, 5, 7)) {
                 val pcm = render(Track.MIC1, degree = degree, samples = samples)
                 val heard = detectPitch(pcm.copyOfRange(0, 24000), AudioEngine.SAMPLE_RATE)!!
-                val octaves = log2(heard / Tuning.frequency(Scale.MAJOR, degree))
+                val octaves = log2(heard / Tuning.frequency(Scale.MAJOR, 0, degree))
                 assertEquals("$sung Hz on line $degree", 0f, octaves - Math.round(octaves), 0.02f)
             }
+        }
+    }
+
+    @Test
+    fun heldNotesLastAsLongAsTheyShould() {
+        for (track in Track.INSTRUMENTS.filter { it.kind == TrackKind.TONAL }) for (variant in 0..2) {
+            fun loudness(length: Int, atSeconds: Float): Float {
+                val song = Song(bpm = 60).withSound(track, dry.copy(variant = variant)) // Ein Schritt dauert 0,25 s
+                val pcm = render(song, Note(track, 0, 0, 5, length = length), 4)
+                val from = (atSeconds * AudioEngine.SAMPLE_RATE).toInt()
+                return (from until from + 4000).maxOf { abs(pcm[it]) }
+            }
+            val name = "${track.label} ${track.variants[variant]}"
+            assertTrue("$name still sounds", loudness(8, 1.7f) > 0.01f)
+            assertTrue("$name is over", loudness(1, 2.2f) < 0.02f)
         }
     }
 

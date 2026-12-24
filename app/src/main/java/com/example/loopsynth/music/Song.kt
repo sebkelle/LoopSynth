@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong
  * @param step 16tel im Takt (0..15).
  * @param degree Tonlinie von 0 (tief) bis 9 (hoch).
  * @param intensity Anschlagstärke ([MIN_INTENSITY]..1).
+ * @param length Gehaltene 16tel (1..[MAX_LENGTH]) oder [NATURAL_LENGTH].
  */
 data class Note(
     val track: Track,
@@ -15,11 +16,16 @@ data class Note(
     val step: Int,
     val degree: Int,
     val intensity: Float = MEDIUM,
+    val length: Int = NATURAL_LENGTH,
     val id: Long = newId()
 ) {
     companion object {
         const val MIN_INTENSITY = 0.2f
         const val MEDIUM = 0.8f
+
+        /** Der Ton klingt so lange, wie es für sein Instrument typisch ist. */
+        const val NATURAL_LENGTH = 0
+        const val MAX_LENGTH = 16
 
         /** Lautstärkestufen beim Antippen: leise, mittel, laut. */
         val INTENSITY_LEVELS = listOf(0.5f, MEDIUM, 1f)
@@ -52,15 +58,6 @@ data class Sound(
     val variant: Int = 0
 )
 
-enum class Scale(val label: String, private val semitones: List<Int>) {
-    MAJOR("Dur", listOf(0, 2, 4, 7, 9)),
-    MINOR("Moll", listOf(0, 3, 5, 7, 10)),
-    JAPANESE("Japan", listOf(0, 2, 3, 7, 8));
-
-    /** Halbtöne über dem tiefsten Grundton. */
-    fun semitone(degree: Int): Int = semitones[degree.mod(semitones.size)] + 12 * degree.floorDiv(semitones.size)
-}
-
 /** @param ratio Anteil des ersten 16tels an einem 8tel. */
 enum class Swing(val label: String, val ratio: Double) {
     OFF("Aus", 0.5),
@@ -68,13 +65,20 @@ enum class Swing(val label: String, val ratio: Double) {
     STRONG("Stark", 0.64)
 }
 
-/** Alles, was einen Loop ausmacht. Fehlende Lautstärken stehen auf 100 %, fehlende Klänge auf Standard. */
+/**
+ * Alles, was einen Loop ausmacht. Fehlende Lautstärken stehen auf 100 %, fehlende Klänge auf Standard.
+ *
+ * @param root Grundton in Halbtönen über C (0..11).
+ * @param style Stil, in dem 🎲 und ＋ weiterspielen; null bei Loops ohne Stil.
+ */
 data class Song(
     val notes: List<Note> = emptyList(),
     val bars: Int = 1,
     val bpm: Int = 110,
     val scale: Scale = Scale.MAJOR,
+    val root: Int = 0,
     val swing: Swing = Swing.OFF,
+    val style: Style? = null,
     val muted: Set<Track> = emptySet(),
     val volumes: Map<Track, Float> = emptyMap(),
     val sounds: Map<Track, Sound> = emptyMap()

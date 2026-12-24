@@ -20,15 +20,17 @@ import com.example.loopsynth.music.Note
 import com.example.loopsynth.music.Scale
 import com.example.loopsynth.music.Song
 import com.example.loopsynth.music.Sound
+import com.example.loopsynth.music.Style
 import com.example.loopsynth.music.Swing
 import com.example.loopsynth.music.Track
 import com.example.loopsynth.music.cycleIntensity
 import com.example.loopsynth.music.move
 import com.example.loopsynth.music.paint
 import com.example.loopsynth.music.remove
-import com.example.loopsynth.music.simplePattern
 import com.example.loopsynth.music.withBars
+import com.example.loopsynth.music.withScale
 import com.example.loopsynth.music.withTrack
+import com.example.loopsynth.music.withoutTrack
 import java.io.IOException
 import java.io.OutputStream
 import kotlin.math.round
@@ -57,6 +59,9 @@ class LoopViewModel(
     private val state get() = _uiState.value
     private var autosave: Job? = null
 
+    /** Töne, die der Finger gerade malt. */
+    private var stroke = emptySet<Long>()
+
     private var isAudioActive = false
     private var resumeOnStart = false
     private var resumeOnFocusGain = false
@@ -70,7 +75,7 @@ class LoopViewModel(
         isFirstStart = saved == null
         _uiState = MutableStateFlow(
             LoopUiState(
-                document = saved ?: Song().let { Document(it.copy(notes = Groove.generate(it.scale, it.bars))) },
+                document = saved ?: Document(Groove.generate(Song(bars = 2), Style.entries.random())),
                 recorded = samples.recorded(),
                 library = repository.loadLibrary(),
                 presets = repository.loadPresets()
@@ -122,7 +127,10 @@ class LoopViewModel(
     }
 
     /** Alle Änderungen bis [endGesture] werden gemeinsam rückgängig gemacht. */
-    fun beginGesture() = history.beginGesture(state.document)
+    fun beginGesture() {
+        stroke = emptySet()
+        history.beginGesture(state.document)
+    }
 
     fun endGesture() {
         history.endGesture(state.document)
@@ -132,10 +140,10 @@ class LoopViewModel(
     /** Setzt einen Ton der gewählten Spur in den angezeigten Takt und spielt ihn an. */
     fun paint(step: Int, degree: Int) {
         val before = state.song
-        edit { it.paint(state.selected, state.viewBar, step, degree) }
-        if (state.song != before) {
-            state.visibleNotes.find { it.track == state.selected && it.step == step }?.let(::preview)
-        }
+        edit { it.paint(state.selected, state.viewBar, step, degree, stroke) }
+        val painted = (state.song.notes - before.notes.toSet()).singleOrNull() ?: return
+        stroke += painted.id
+        preview(painted)
     }
 
     fun moveNote(id: Long, step: Int, degree: Int) {
@@ -151,20 +159,22 @@ class LoopViewModel(
 
     fun removeNote(id: Long) = edit { it.remove(id) }
 
-    fun fillTrack(track: Track) = edit { it.withTrack(track, state.viewBar, simplePattern(track, state.viewBar)) }
+    /** Gibt einer Spur in allen Takten neue Töne, die zum übrigen Loop passen. */
+    fun composeTrack(track: Track) = edit { it.withTrack(track, Groove.track(it, track)) }
 
-    fun clearTrack(track: Track) = edit { it.withTrack(track, state.viewBar, emptyList()) }
+    fun clearTrack(track: Track) = edit { it.withoutTrack(track, state.viewBar) }
 
     fun clearAll() = edit(name = null) { it.copy(notes = emptyList()) }
 
-    /** Ersetzt den Loop durch einen neuen Groove in der gewählten Skala und Länge. */
-    fun randomGroove() {
-        edit(name = null) { it.copy(notes = Groove.generate(it.scale, it.bars), muted = emptySet()) }
+    /** Ersetzt den Loop durch einen neuen Groove; Skala, Grundton und Länge bleiben. */
+    fun randomGroove(style: Style = state.song.style ?: Style.forBpm(state.song.bpm)) {
+        edit(name = null) { Groove.generate(it, style) }
         update { it.copy(solo = emptySet()) }
     }
 
     fun setBpm(bpm: Int) = edit("bpm") { it.copy(bpm = bpm.coerceIn(Song.BPM)) }
-    fun setScale(scale: Scale) = edit { it.copy(scale = scale) }
+    fun setScale(scale: Scale) = edit { it.withScale(scale) }
+    fun setRoot(root: Int) = edit { it.copy(root = root) }
     fun setSwing(swing: Swing) = edit { it.copy(swing = swing) }
     fun setBars(bars: Int) = edit { it.withBars(bars) }
 

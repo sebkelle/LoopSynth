@@ -4,6 +4,7 @@ import com.example.loopsynth.music.Note
 import com.example.loopsynth.music.Scale
 import com.example.loopsynth.music.Song
 import com.example.loopsynth.music.Sound
+import com.example.loopsynth.music.Style
 import com.example.loopsynth.music.Swing
 import com.example.loopsynth.music.Track
 import kotlin.math.roundToInt
@@ -22,10 +23,12 @@ object SongFormat {
         add("bpm=${song.bpm}")
         add("scale=${song.scale.name}")
         add("swing=${song.swing.name}")
+        add("root=${song.root}")
+        song.style?.let { add("style=${it.name}") }
         song.muted.forEach { add("mute=${it.name}") }
         song.volumes.forEach { (track, volume) -> add("volume=${track.name};$volume") }
         song.sounds.forEach { (track, sound) -> add("sound=${track.name};${encodeSound(sound)}") }
-        song.notes.forEach { add("note=${it.track.name};${it.bar};${it.step};${it.degree};${it.intensity}") }
+        song.notes.forEach { add("note=${it.track.name};${it.bar};${it.step};${it.degree};${it.intensity};${it.length}") }
     }.joinToString("\n")
 
     /** Liefert null, wenn [text] nicht lesbar ist. */
@@ -46,6 +49,8 @@ object SongFormat {
             bpm = requireNotNull(single("bpm")).toInt().coerceIn(Song.BPM),
             scale = Scale.valueOf(requireNotNull(single("scale"))),
             swing = Swing.valueOf(requireNotNull(single("swing"))),
+            root = single("root")?.toInt()?.coerceIn(0, 11) ?: 0,
+            style = single("style")?.let { name -> Style.entries.find { it.name == name } },
             muted = fields["mute"].orEmpty().map { Track.valueOf(it[0]) }.toSet(),
             volumes = fields["volume"].orEmpty().associate { Track.valueOf(it[0]) to volume(it[1]) },
             sounds = fields["sound"].orEmpty().associate { Track.valueOf(it[0]) to decodeSound(it[1]) },
@@ -55,7 +60,8 @@ object SongFormat {
                     bar = f[1].toInt().also { require(it in 0 until bars) },
                     step = f[2].toInt().also { require(it in 0 until Song.STEPS) },
                     degree = f[3].toInt().also { require(it in 0 until Song.DEGREES) },
-                    intensity = intensity(f[4])
+                    intensity = intensity(f[4]),
+                    length = f.getOrNull(5)?.toInt()?.coerceIn(0, Note.MAX_LENGTH) ?: Note.NATURAL_LENGTH // Fehlt bis 1.5
                 )
             }
         )
