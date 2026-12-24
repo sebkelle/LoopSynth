@@ -24,8 +24,9 @@ object LoopExport {
 
     /** So lange können Töne und Hall höchstens nachklingen. */
     private const val MAX_TAIL_SECONDS = 5
-    private const val SILENCE = 4
+    private const val SILENCE = 8
 
+    /** Ergebnis sind abwechselnd linke und rechte Samples. */
     internal fun render(
         song: Song,
         solo: Set<Track>,
@@ -43,27 +44,30 @@ object LoopExport {
         val playing = Playback(song, solo, isPlaying = true)
         val fading = playing.copy(isPlaying = false)
         val renderer = LoopRenderer(samples, random)
-        val block = ShortArray(AudioEngine.BLOCK_FRAMES)
-        val pcm = ShortArray(total + block.size)
-        for (start in 0 until total step block.size) {
+        val block = ShortArray(AudioEngine.BLOCK_FRAMES * 2)
+        val pcm = ShortArray((total + Limiter.LOOK_AHEAD) * 2 + block.size)
+        for (start in 0 until total + Limiter.LOOK_AHEAD step AudioEngine.BLOCK_FRAMES) {
             // Die Eins des nächsten Durchlaufs gehört nicht mehr in die Datei
             renderer.render(if (start < end) playing else fading, block) { _, offset -> start + offset < end - 2 }
-            block.copyInto(pcm, start)
+            block.copyInto(pcm, start * 2)
         }
-        if (length.seamless) return pcm.copyOfRange(from, end)
-        val lastSound = pcm.indexOfLast { abs(it.toInt()) > SILENCE }
-        return pcm.copyOf(maxOf(end, lastSound + 1))
+        // Der Limiter verzögert alles ein wenig; die Datei soll trotzdem genau auf der Eins beginnen
+        fun range(first: Int, last: Int) =
+            pcm.copyOfRange((first + Limiter.LOOK_AHEAD) * 2, (last + Limiter.LOOK_AHEAD) * 2)
+        if (length.seamless) return range(from, end)
+        val lastSound = pcm.indexOfLast { abs(it.toInt()) > SILENCE } / 2 - Limiter.LOOK_AHEAD
+        return range(0, maxOf(end, lastSound + 1).coerceAtMost(total))
     }
 
-    /** Schreibt [pcm] als WAV (Mono, 16 Bit). */
+    /** Schreibt [pcm] als WAV (Stereo, 16 Bit). */
     fun writeWav(pcm: ShortArray, out: OutputStream) {
         val dataBytes = pcm.size * 2
         val buffer = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
         buffer.put("RIFF".toByteArray()).putInt(36 + dataBytes).put("WAVE".toByteArray())
         buffer.put("fmt ".toByteArray()).putInt(16)
             .putShort(1) // PCM
-            .putShort(1) // Mono
-            .putInt(RATE).putInt(RATE * 2).putShort(2).putShort(16)
+            .putShort(2) // Stereo
+            .putInt(RATE).putInt(RATE * 4).putShort(4).putShort(16)
         buffer.put("data".toByteArray()).putInt(dataBytes)
         buffer.asShortBuffer().put(pcm)
         out.write(buffer.array())

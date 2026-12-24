@@ -41,7 +41,7 @@ class LoopRepository(private val store: TextStore) {
         // Bis Version 1.3 lagen die Klänge des aktuellen Loops in eigenen Einträgen
         val oldSounds = Track.entries.mapNotNull { track ->
             all[oldSoundKey(track)]?.let { track to SongFormat.decodeSound(it) }
-        }
+        }.filter { (_, sound) -> sound != Sound() } // Damals der Standard, also nichts Eingestelltes
         return Document(oldSounds.fold(song) { result, (track, sound) -> result.withSound(track, sound) }, all[CURRENT_NAME])
     }
 

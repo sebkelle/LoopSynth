@@ -43,7 +43,7 @@ class AudioEngine(private val samples: SampleStore) {
     @Synchronized
     fun start() {
         if (isRunning) return
-        val channels = AudioFormat.CHANNEL_OUT_MONO
+        val channels = AudioFormat.CHANNEL_OUT_STEREO
         val encoding = AudioFormat.ENCODING_PCM_16BIT
         val newTrack = AudioTrack.Builder()
             .setAudioAttributes(AUDIO_ATTRIBUTES)
@@ -81,7 +81,7 @@ class AudioEngine(private val samples: SampleStore) {
 
     private fun audioLoop(track: AudioTrack) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-        val pcm = ShortArray(BLOCK_FRAMES)
+        val pcm = ShortArray(BLOCK_FRAMES * 2)
         renderer.mixer.clear()
         while (isRunning) {
             while (true) {
@@ -135,9 +135,9 @@ class AudioEngine(private val samples: SampleStore) {
     }
 
     companion object {
-        const val SAMPLE_RATE = 44100
+        const val SAMPLE_RATE = 48000
         const val BLOCK_FRAMES = 256
-        private const val MIN_BUFFER_BYTES = 8192
+        private const val MIN_BUFFER_BYTES = 16384
         private const val TIMESTAMP_REFRESH_NANOS = 500_000_000L
 
         val AUDIO_ATTRIBUTES: AudioAttributes by lazy {

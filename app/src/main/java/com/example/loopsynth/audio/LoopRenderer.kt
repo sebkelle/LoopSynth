@@ -20,7 +20,7 @@ internal class LoopRenderer(samples: SampleStore, random: Random = Random.Defaul
     val sequencer = Sequencer(AudioEngine.SAMPLE_RATE)
     val mixer = Mixer(samples, random)
 
-    /** Füllt [pcm]; [onNote] meldet jeden Ton mit seinem Versatz im Block und entscheidet, ob er erklingt. */
+    /** Füllt [pcm] mit Stereo-Samples; [onNote] meldet jeden Ton mit seinem Versatz im Block und entscheidet, ob er erklingt. */
     inline fun render(playback: Playback, pcm: ShortArray, crossinline onNote: (Note, Int) -> Boolean) {
         val song = playback.song
         if (playback.isPlaying) {
@@ -29,7 +29,7 @@ internal class LoopRenderer(samples: SampleStore, random: Random = Random.Defaul
             }
         }
         mixer.tapeSpeed = if (playback.effect == LiveEffect.TAPE_STOP) sequencer.tapeFactor else 1f
-        mixer.underwater = playback.effect == LiveEffect.UNDERWATER
-        mixer.render(pcm)
+        mixer.isUnderwater = playback.effect == LiveEffect.UNDERWATER
+        mixer.render(song, pcm)
     }
 }

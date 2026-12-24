@@ -26,7 +26,7 @@ class LoopRepositoryTest {
             bars = 4, bpm = 95, scale = Scale.MINOR, swing = Swing.STRONG,
             muted = setOf(Track.HIHAT, Track.MARIMBA),
             volumes = mapOf(Track.BASS to 0.5f, Track.MIC4 to 1.5f),
-            sounds = mapOf(Track.KICK to Sound(drive = 0.4f), Track.SYNTH to Sound(pitch = -12f, reverb = 1f))
+            sounds = mapOf(Track.KICK to Sound(drive = 0.4f), Track.SYNTH to Sound(pitch = -12f, reverb = 1f, echo = 0.3f, variant = 2))
         )
         for (expected in listOf(song, Song())) {
             assertEquals(expected.withoutIds(), SongFormat.decode(SongFormat.encode(expected))!!.withoutIds())
@@ -87,6 +87,12 @@ class LoopRepositoryTest {
         assertTrue(repository.loadCurrent()!!.song.sounds.isEmpty())
         assertTrue(store.texts.keys.none { it.startsWith("current_patch") })
         assertEquals(2, repository.loadLibrary().size)
+    }
+
+    @Test
+    fun soundsWithoutEchoAndVariantAreFromVersion14() {
+        assertEquals(Sound(pitch = 2f, drive = 0.5f), SongFormat.decodeSound("2.0,1.0,0.0,0.0,0.8,0.5"))
+        assertEquals(Sound(variant = 2), SongFormat.decodeSound("0,1,0,0,0.8,0,0,99"))
     }
 
     @Test

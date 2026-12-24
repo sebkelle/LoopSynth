@@ -51,12 +51,13 @@ private val KnobRows = listOf(
             "%+d".format(it.roundToInt()).replace("+0", "0")
         },
         Knob("⏳ Tonlänge", 0.3f..2.5f, Sound::length, { s, v -> s.copy(length = v) }),
-        Knob("🌌 Chorus", 0f..1f, Sound::chorus, { s, v -> s.copy(chorus = v) })
-    ),
-    listOf(
-        Knob("🏰 Hall", 0f..1f, Sound::reverb, { s, v -> s.copy(reverb = v) }),
         Knob("🎛️ Klangfarbe", 0f..1f, Sound::brightness, { s, v -> s.copy(brightness = v) }),
         Knob("⚡ Drive", 0f..1f, Sound::drive, { s, v -> s.copy(drive = v) })
+    ),
+    listOf(
+        Knob("🌌 Chorus", 0f..1f, Sound::chorus, { s, v -> s.copy(chorus = v) }),
+        Knob("🏰 Hall", 0f..1f, Sound::reverb, { s, v -> s.copy(reverb = v) }),
+        Knob("🏓 Echo", 0f..1f, Sound::echo, { s, v -> s.copy(echo = v) })
     )
 )
 
@@ -71,10 +72,23 @@ internal fun SoundEditorSheet(uiState: LoopUiState, viewModel: LoopViewModel, on
         onDismiss = onDismiss,
         actions = {
             FilledButton("🔊 Vorhören", color = track.color, onClick = viewModel::previewSound)
-            RoundButton("↺", "Klang zurücksetzen") { viewModel.setSound(Sound()) }
+            RoundButton("↺", "Klang zurücksetzen") { viewModel.setSound(track.defaultSound) }
         }
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (track.variants.isNotEmpty()) {
+                Segments(
+                    title = "Klang",
+                    options = track.variants.indices.toList(),
+                    selected = sound.variant,
+                    label = track.variants::get,
+                    modifier = Modifier.height(TouchSize),
+                    accent = track.color
+                ) {
+                    viewModel.setSound(sound.copy(variant = it))
+                    viewModel.previewSound()
+                }
+            }
             for (knobs in KnobRows) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (knob in knobs) KnobCard(knob, sound, track.color, Modifier.weight(1f), viewModel::setSound)

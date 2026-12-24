@@ -96,12 +96,21 @@ object SongFormat {
     private fun intensity(text: String) = text.toFloat().coerceIn(Note.MIN_INTENSITY, 1f)
 
     fun encodeSound(sound: Sound): String =
-        "${sound.pitch},${sound.length},${sound.chorus},${sound.reverb},${sound.brightness},${sound.drive}"
+        "${sound.pitch},${sound.length},${sound.chorus},${sound.reverb},${sound.brightness},${sound.drive},${sound.echo},${sound.variant}"
 
-    /** Liefert den Standardklang, wenn [text] nicht lesbar ist. */
+    /** Liefert den Standardklang, wenn [text] nicht lesbar ist. Echo und Variante fehlen bis Version 1.4. */
     fun decodeSound(text: String): Sound {
         val parts = text.split(",").map { it.toFloatOrNull() ?: return Sound() }
         if (parts.size < 6) return Sound()
-        return Sound(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5])
+        return Sound(
+            pitch = parts[0].coerceIn(-12f, 12f),
+            length = parts[1].coerceIn(0.3f, 2.5f),
+            chorus = parts[2].coerceIn(0f, 1f),
+            reverb = parts[3].coerceIn(0f, 1f),
+            brightness = parts[4].coerceIn(0f, 1f),
+            drive = parts[5].coerceIn(0f, 1f),
+            echo = parts.getOrElse(6) { 0f }.coerceIn(0f, 1f),
+            variant = parts.getOrElse(7) { 0f }.toInt().coerceIn(0, 2)
+        )
     }
 }

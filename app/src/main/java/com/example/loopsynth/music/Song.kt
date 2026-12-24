@@ -38,6 +38,8 @@ data class Note(
  * @param reverb Hall-Anteil (0..1).
  * @param brightness Klangfarbe von dumpf (0) bis hell (1).
  * @param drive Verzerrung (0..1).
+ * @param echo Echo-Anteil im Tempo des Loops (0..1).
+ * @param variant Klangvariante, siehe [Track.variants].
  */
 data class Sound(
     val pitch: Float = 0f,
@@ -45,7 +47,9 @@ data class Sound(
     val chorus: Float = 0f,
     val reverb: Float = 0f,
     val brightness: Float = 0.8f,
-    val drive: Float = 0f
+    val drive: Float = 0f,
+    val echo: Float = 0f,
+    val variant: Int = 0
 )
 
 enum class Scale(val label: String, private val semitones: List<Int>) {
@@ -76,7 +80,7 @@ data class Song(
     val sounds: Map<Track, Sound> = emptyMap()
 ) {
     fun volume(track: Track): Float = volumes[track] ?: 1f
-    fun sound(track: Track): Sound = sounds[track] ?: Sound()
+    fun sound(track: Track): Sound = sounds[track] ?: track.defaultSound
 
     fun isAudible(track: Track, solo: Set<Track>): Boolean =
         track !in muted && (solo.isEmpty() || track in solo)
@@ -85,7 +89,7 @@ data class Song(
         copy(volumes = if (volume == 1f) volumes - track else volumes + (track to volume))
 
     fun withSound(track: Track, sound: Sound): Song =
-        copy(sounds = if (sound == Sound()) sounds - track else sounds + (track to sound))
+        copy(sounds = if (sound == track.defaultSound) sounds - track else sounds + (track to sound))
 
     companion object {
         const val STEPS = 16
