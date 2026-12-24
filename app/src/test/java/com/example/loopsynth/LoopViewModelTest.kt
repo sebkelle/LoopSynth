@@ -79,7 +79,10 @@ class LoopViewModelTest {
 
     @Test
     fun everySettingCanBeUndone() {
-        val vm = viewModel()
+        // Fester Ausgangszustand: Der zufällige erste Groove hätte manche Einstellung vielleicht schon
+        val store = MemoryStore()
+        LoopRepository(store).saveCurrent(Document(Song()))
+        val vm = viewModel(store)
         val changes = listOf<(LoopViewModel) -> Unit>(
             { it.setBpm(95) },
             { it.setScale(Scale.JAPANESE) },
@@ -138,15 +141,15 @@ class LoopViewModelTest {
     fun changesAreSavedWithoutLeavingTheApp() {
         val store = MemoryStore()
         val vm = viewModel(store)
-        vm.setBpm(77)
+        vm.setBpm(150)
         assertNull(LoopRepository(store).loadCurrent())
         main.dispatcher.scheduler.advanceUntilIdle()
-        assertEquals(77, LoopRepository(store).loadCurrent()!!.song.bpm)
+        assertEquals(150, LoopRepository(store).loadCurrent()!!.song.bpm)
 
         assertTrue(vm.isFirstStart)
         val restarted = viewModel(store)
         assertFalse(restarted.isFirstStart)
-        assertEquals(77, restarted.song.bpm)
+        assertEquals(150, restarted.song.bpm)
     }
 
     @Test
