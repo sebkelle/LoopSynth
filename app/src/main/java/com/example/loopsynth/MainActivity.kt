@@ -1,14 +1,20 @@
 package com.example.loopsynth
 
 import android.Manifest
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -16,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +36,14 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,9 +51,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -52,6 +63,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import java.io.File
+import java.io.IOException
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -115,7 +128,22 @@ fun LoopSynthApp(
     var showOnboarding by remember { mutableStateOf(!viewModel.isOnboardingDone()) }
 
     // State für die Anzeige des Sound-Editors (SynthEditorSheet)
-    var showSynthEditor by remember { mutableStateOf(false) }
+    var showSynthEditor by rememberSaveable { mutableStateOf(false) }
+
+    // Bibliothek mit gespeicherten Loops und Export
+    var showLibrary by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = showSynthEditor || showLibrary) {
+        showSynthEditor = false
+        showLibrary = false
+    }
+
+    // Bildschirm während der Wiedergabe anlassen
+    val view = LocalView.current
+    DisposableEffect(view, uiState.isPlaying) {
+        view.keepScreenOn = uiState.isPlaying
+        onDispose { view.keepScreenOn = false }
+    }
 
     // Synchronisiere selectedInstrument, wenn sich das aktive Instrument im ViewModel ändert (z. B. nach Aufnahmen)
     LaunchedEffect(uiState.selectedInstrument) {
@@ -152,6 +180,18 @@ fun LoopSynthApp(
         }
     }
 
+    var pendingExport by rememberSaveable { mutableStateOf(ExportLength.SHORT) }
+    val saveToDevice = rememberLauncherForActivityResult(CreateDocument(WAV_TYPE)) { uri ->
+        if (uri != null) {
+            viewModel.exportWav(
+                length = pendingExport,
+                open = { context.contentResolver.openOutputStream(uri) ?: throw IOException("Kein Zugriff auf $uri") },
+                onDone = { ok -> context.toast(if (ok) "Gespeichert" else "Speichern fehlgeschlagen") }
+            )
+        }
+    }
+    val exportName = { LoopExport.fileName(uiState.currentLoopName, uiState.bpm) }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = Color(0xFF080B12)
@@ -180,7 +220,7 @@ fun LoopSynthApp(
                         selectedInstrument = selectedInstrument,
                         pulseTrigger = pulseTrigger,
                         kickPulseTimestamp = uiState.kickPulseTimestamp,
-                        mutedInstruments = uiState.mutedInstruments,
+                        mutedInstruments = uiState.silentInstruments,
                         noteLabels = noteLabels,
                         showPlayhead = uiState.playBar == uiState.viewBar,
                         modifier = Modifier.fillMaxSize(),
@@ -270,6 +310,15 @@ fun LoopSynthApp(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         showSynthEditor = true
                     },
+                    onOpenLibrary = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showLibrary = true
+                    },
+                    onVolumeChange = { instIdx, volume -> viewModel.setTrackVolume(instIdx, volume) },
+                    onToggleSolo = { instIdx ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.toggleSolo(instIdx)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -341,8 +390,78 @@ fun LoopSynthApp(
                     )
                 }
             }
+
+            // 4. Bibliothek mit gespeicherten Loops und Export
+            if (showLibrary) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { showLibrary = false }
+                        .imePadding()
+                ) {
+                    LoopLibrarySheet(
+                        savedLoops = uiState.savedLoops,
+                        currentLoopName = uiState.currentLoopName,
+                        canExport = uiState.hasAudibleNodes,
+                        isExporting = uiState.isExporting,
+                        onSave = { name ->
+                            viewModel.saveLoopAs(name)
+                            context.toast("„${name.trim()}“ gespeichert")
+                        },
+                        onLoad = { name ->
+                            viewModel.loadLoop(name)
+                            showLibrary = false
+                        },
+                        onDuplicate = { name -> viewModel.duplicateLoop(name) },
+                        onDelete = { name -> viewModel.deleteLoop(name) },
+                        onShare = { length ->
+                            val file = newShareFile(context, exportName())
+                            viewModel.exportWav(length, open = { file.outputStream() }) { ok ->
+                                if (ok) shareAudio(context, file) else context.toast("Export fehlgeschlagen")
+                            }
+                        },
+                        onSaveToDevice = { length ->
+                            pendingExport = length
+                            saveToDevice.launch(exportName())
+                        },
+                        onDismiss = { showLibrary = false },
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* Verhindert Klicks durch das Sheet hindurch */ }
+                    )
+                }
+            }
         }
     }
+}
+
+private const val WAV_TYPE = "audio/wav"
+
+private fun Context.toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+/** Datei im Cache, die andere Apps über den FileProvider lesen dürfen; räumt ältere Exporte weg. */
+private fun newShareFile(context: Context, name: String): File {
+    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+    val anHourAgo = System.currentTimeMillis() - 60 * 60 * 1000
+    dir.listFiles()?.filter { it.lastModified() < anHourAgo }?.forEach { it.delete() }
+    return File(dir, name)
+}
+
+private fun shareAudio(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val send = Intent(Intent.ACTION_SEND)
+        .setType(WAV_TYPE)
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    send.clipData = ClipData.newRawUri(null, uri)
+    context.startActivity(Intent.createChooser(send, "Loop teilen"))
 }
 
 @Preview(showBackground = true)
@@ -374,7 +493,8 @@ private fun OnboardingOverlay(onDemo: () -> Unit, onSkip: () -> Unit) {
             listOf(
                 "👆 Tippen setzt einen Ton, Wischen malt eine Linie",
                 "✋ Ziehen verschiebt einen Ton, Antippen ändert die Lautstärke, Doppeltippen löscht ihn",
-                "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen ⚡ Effekte und 🎼 Skala, Takte, Swing",
+                "🎹 Unten wählst du Instrument, 🎙️ eigene Aufnahmen ⚡ Effekte, 🎼 Skala, Takte, Swing und 🎚️ Lautstärke",
+                "📂 speichert deine Loops und exportiert sie als Audio",
                 "🔇 Instrument lange drücken schaltet es stumm"
             ).forEach { Text(it, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {

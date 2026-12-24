@@ -62,7 +62,7 @@ internal class Sequencer(private val sampleRate: Int) {
         val delta = perFrame * frames
 
         fun emit(node: LoopNode, distance: Double) {
-            if (node.instrumentType !in state.mutedInstruments) {
+            if (state.isAudible(node.instrumentType)) {
                 onNote(node, (distance / perFrame).toInt().coerceIn(0, frames - 1))
             }
         }

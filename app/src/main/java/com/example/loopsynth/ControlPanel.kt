@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,6 +34,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -44,6 +47,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -149,10 +153,13 @@ fun ControlPanel(
     onDjEffectChange: (Int?) -> Unit = {},
     onScaleModeChange: (Int) -> Unit = {},
     onBarsChange: (Int) -> Unit = {},
-    onSwingChange: (Int) -> Unit = {}
+    onSwingChange: (Int) -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
+    onVolumeChange: (Int, Float) -> Unit = { _, _ -> },
+    onToggleSolo: (Int) -> Unit = {}
 ) {
-    // 0 = Instrumente, 1 = Mikrofon-Slots, 2 = DJ-Pads, 3 = Musik (Skala, Takte, Swing)
-    var selectedTab by remember { mutableIntStateOf(0) }
+    // 0 = Instrumente, 1 = Mikrofon-Slots, 2 = DJ-Pads, 3 = Musik (Skala, Takte, Swing), 4 = Mischpult
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(selectedInstrument) {
         if (selectedInstrument in 7..10) {
@@ -189,198 +196,241 @@ fun ControlPanel(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Obere Zeile (Hauptsteuerung)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 1. Play / Pause Button (Groß & Farbig, 44.dp)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (uiState.isPlaying) Color(0xFF00E5FF).copy(alpha = 0.25f)
-                            else Color(0xFFFF5252).copy(alpha = 0.25f)
-                        )
-                        .border(
-                            2.dp,
-                            if (uiState.isPlaying) Color(0xFF00E5FF) else Color(0xFFFF5252),
-                            CircleShape
-                        )
-                        .clickable { onTogglePlay() }
-                        .a11yButton(if (uiState.isPlaying) "Pause" else "Abspielen"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (uiState.isPlaying) "⏸" else "▶",
-                        color = if (uiState.isPlaying) Color(0xFF00E5FF) else Color(0xFFFF5252),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                // 5. Tempo-Regler (BPM-Slider)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .padding(horizontal = 2.dp)
-                ) {
-                    Text(
-                        text = "${uiState.bpm} BPM",
-                        color = Color(0xFFFFD740),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-
-                    Slider(
-                        value = uiState.bpm.toFloat(),
-                        onValueChange = { onBpmChange(it.roundToInt()) },
-                        valueRange = LoopViewModel.MIN_BPM.toFloat()..LoopViewModel.MAX_BPM.toFloat(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(32.dp)
-                            .semantics { contentDescription = "Tempo" },
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFFFFD740),
-                            activeTrackColor = Color(0xFFFFD740),
-                            inactiveTrackColor = Color(0xFF263248)
-                        )
-                    )
-                }
-
-                // 4. Tab-Umschalter (Instrumente | Meine Töne | FX) als segmentierte Auswahl
+            BoxWithConstraints {
+                // Je weniger Platz, desto weniger Beschriftungen und Knöpfe, damit der Tempo-Regler bedienbar bleibt
+                val isCompact = maxWidth < 795.dp
+                val isNarrow = maxWidth < 700.dp
                 Row(
                     modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(1.5.dp, Color(0xFF2A364F), RoundedCornerShape(14.dp))
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val tabs = listOf(
-                        Triple("🎹" to "Inst.", Color(0xFF00E5FF), "Instrumente"),
-                        Triple("🎙️" to "Töne", Color(0xFFAEEA00), "Meine Töne"),
-                        Triple("⚡" to "FX", Color(0xFFFFD54F), "Effekt-Pads"),
-                        Triple("🎼" to "Musik", Color(0xFFB388FF), "Skala, Takte und Swing")
-                    )
-                    tabs.forEachIndexed { i, (label, accent, desc) ->
-                        val selected = selectedTab == i
+                    // 1. Play / Pause Button (Groß & Farbig, 44.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (uiState.isPlaying) Color(0xFF00E5FF).copy(alpha = 0.25f)
+                                else Color(0xFFFF5252).copy(alpha = 0.25f)
+                            )
+                            .border(
+                                2.dp,
+                                if (uiState.isPlaying) Color(0xFF00E5FF) else Color(0xFFFF5252),
+                                CircleShape
+                            )
+                            .clickable { onTogglePlay() }
+                            .a11yButton(if (uiState.isPlaying) "Pause" else "Abspielen"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (uiState.isPlaying) "⏸" else "▶",
+                            color = if (uiState.isPlaying) Color(0xFF00E5FF) else Color(0xFFFF5252),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // 5. Tempo-Regler (BPM-Slider)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .padding(horizontal = 2.dp)
+                    ) {
+                        Text(
+                            text = "${uiState.bpm} BPM",
+                            color = Color(0xFFFFD740),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+
+                        Slider(
+                            value = uiState.bpm.toFloat(),
+                            onValueChange = { onBpmChange(it.roundToInt()) },
+                            valueRange = LoopViewModel.MIN_BPM.toFloat()..LoopViewModel.MAX_BPM.toFloat(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .semantics { contentDescription = "Tempo" },
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color(0xFFFFD740),
+                                activeTrackColor = Color(0xFFFFD740),
+                                inactiveTrackColor = Color(0xFF263248)
+                            )
+                        )
+                    }
+
+                    // 4. Tab-Umschalter (Instrumente | Meine Töne | FX) als segmentierte Auswahl
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.5.dp, Color(0xFF2A364F), RoundedCornerShape(14.dp))
+                    ) {
+                        val tabs = listOf(
+                            Triple("🎹" to "Inst.", Color(0xFF00E5FF), "Instrumente"),
+                            Triple("🎙️" to "Töne", Color(0xFFAEEA00), "Meine Töne"),
+                            Triple("⚡" to "FX", Color(0xFFFFD54F), "Effekt-Pads"),
+                            Triple("🎼" to "Musik", Color(0xFFB388FF), "Skala, Takte und Swing"),
+                            Triple("🎚️" to "Mix", Color(0xFF69F0AE), "Lautstärke und Solo")
+                        )
+                        tabs.forEachIndexed { i, (label, accent, desc) ->
+                            val selected = selectedTab == i
+                            // Solo lässt andere Spuren schweigen; das soll auch in anderen Tabs auffallen
+                            val hasSolo = i == 4 && uiState.soloInstruments.isNotEmpty()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .widthIn(min = if (isNarrow) 44.dp else 48.dp)
+                                    .background(
+                                        when {
+                                            selected -> accent.copy(alpha = 0.3f)
+                                            hasSolo -> SoloColor.copy(alpha = 0.35f)
+                                            else -> Color.Transparent
+                                        }
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectedTab = i
+                                    }
+                                    .a11yButton(
+                                        desc,
+                                        stateDesc = listOfNotNull(
+                                            if (selected) "ausgewählt" else null,
+                                            if (hasSolo) "Solo aktiv" else null
+                                        ).joinToString(", ").ifEmpty { null }
+                                    )
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    // Nur der aktive Tab zeigt Text, damit der Tempo-Regler Platz behält
+                                    text = if (selected && !isCompact) "${label.first} ${label.second}" else label.first,
+                                    color = if (selected) accent else Color.White.copy(alpha = 0.7f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+
+                    // Trenner Transport | Bearbeiten
+                    if (!isNarrow) Spacer(modifier = Modifier.width(6.dp))
+
+                    if (!isNarrow) {
+                        // 4b. Sound-Editor Button (🎛️ Sound)
                         Box(
                             modifier = Modifier
-                                .fillMaxHeight()
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
+                                .border(
+                                    1.5.dp,
+                                    Color(0xFFB0BEC5),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onOpenSynthEditor() }
+                                .a11yButton("Sound-Editor öffnen")
                                 .widthIn(min = 48.dp)
-                                .background(if (selected) accent.copy(alpha = 0.3f) else Color.Transparent)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    selectedTab = i
-                                }
-                                .a11yButton(desc, stateDesc = if (selected) "ausgewählt" else null)
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                // Nur der aktive Tab zeigt Text, damit der Tempo-Regler Platz behält
-                                text = if (selected) "${label.first} ${label.second}" else label.first,
-                                color = if (selected) accent else Color.White.copy(alpha = 0.7f),
+                                text = if (isCompact) "🎛️" else "🎛️ Sound",
+                                color = Color(0xFFB0BEC5),
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
-                    }
-                }
 
-
-                // Trenner Transport | Bearbeiten
-                Spacer(modifier = Modifier.width(6.dp))
-
-                // 4b. Sound-Editor Button (🎛️ Sound)
-                Box(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
-                        .border(
-                            1.5.dp,
-                            Color(0xFFB0BEC5),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .clickable { onOpenSynthEditor() }
-                        .a11yButton("Sound-Editor öffnen")
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "🎛️ Sound",
-                        color = Color(0xFFB0BEC5),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
-                // 2. Undo-Button (↩️, 48.dp)
-                val canUndo = uiState.canUndo
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (canUndo) Color(0xFFB0BEC5).copy(alpha = 0.25f)
-                            else Color.White.copy(alpha = 0.05f)
-                        )
-                        .border(
-                            1.5.dp,
-                            if (canUndo) Color(0xFFB0BEC5) else Color.White.copy(alpha = 0.15f),
-                            RoundedCornerShape(12.dp)
-                        )
-                        .clickable(enabled = canUndo) { onUndo() }
-                        .a11yButton("Rückgängig"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "↩️",
-                        color = if (canUndo) Color(0xFFB0BEC5) else Color.White.copy(alpha = 0.3f),
-                        fontSize = 16.sp
-                    )
-                }
-
-                // 3. Random-Groove Button (🎲, 48.dp)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
-                        .border(
-                            1.5.dp,
-                            Color(0xFFB0BEC5),
-                            RoundedCornerShape(12.dp)
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onGenerateRandomGroove()
+                        // 4c. Bibliothek (📂, 48.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
+                                .border(1.5.dp, Color(0xFFB0BEC5), RoundedCornerShape(12.dp))
+                                .clickable { onOpenLibrary() }
+                                .a11yButton("Meine Loops: speichern, laden, exportieren"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = "📂", fontSize = 16.sp)
                         }
-                        .a11yButton("Zufälligen Groove erzeugen"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "🎲",
-                        fontSize = 16.sp
+                    }
+
+                    // 2. Undo-Button (↩️, 48.dp)
+                    val canUndo = uiState.canUndo
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (canUndo) Color(0xFFB0BEC5).copy(alpha = 0.25f)
+                                else Color.White.copy(alpha = 0.05f)
+                            )
+                            .border(
+                                1.5.dp,
+                                if (canUndo) Color(0xFFB0BEC5) else Color.White.copy(alpha = 0.15f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable(enabled = canUndo) { onUndo() }
+                            .a11yButton("Rückgängig"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "↩️",
+                            color = if (canUndo) Color(0xFFB0BEC5) else Color.White.copy(alpha = 0.3f),
+                            fontSize = 16.sp
+                        )
+                    }
+
+                    if (!isNarrow) {
+                        // 3. Random-Groove Button (🎲, 48.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
+                                .border(
+                                    1.5.dp,
+                                    Color(0xFFB0BEC5),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onGenerateRandomGroove()
+                                }
+                                .a11yButton("Zufälligen Groove erzeugen"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "🎲",
+                                fontSize = 16.sp
+                            )
+                        }
+                    } else {
+                        MoreMenu(onOpenSynthEditor, onOpenLibrary, onGenerateRandomGroove)
+                    }
+
+                    // 6. Löschen-Button (🗑️, Hold-to-Clear, 48.dp)
+                    HoldToClearResetPill(
+                        onClearAll = onClearAll,
+                        modifier = Modifier.size(48.dp)
                     )
                 }
-
-                // 6. Löschen-Button (🗑️, Hold-to-Clear, 48.dp)
-                HoldToClearResetPill(
-                    onClearAll = onClearAll,
-                    modifier = Modifier.size(48.dp)
-                )
             }
 
             // Untere Zeile (DJ Performance Pads ODER Sound-Auswahl)
-            if (selectedTab == 3) {
+            if (selectedTab == 4) {
+                MixerRow(uiState, onVolumeChange, onToggleSolo, onToggleMute)
+            } else if (selectedTab == 3) {
                 MusicSettingsRow(uiState, onScaleModeChange, onBarsChange, onSwingChange)
             } else if (selectedTab == 2) {
                 // 3 große DJ-Performance-Pads (gleichmäßig über die volle Breite verteilt, mind. 52.dp hoch)
@@ -471,17 +521,18 @@ fun ControlPanel(
                         val slotIndex = inst.index - 7
                         val isSelected = (selectedInstrument == inst.index)
                         val isMuted = uiState.mutedInstruments.contains(inst.index)
+                        val isSilent = !uiState.isAudible(inst.index)
                         val isRecording = (uiState.recordingSlotIndex == slotIndex)
                         val isRecorded = uiState.recordedCustomSlots.contains(slotIndex)
                         val hasActiveNotes = uiState.orbs.any { it.instrumentType == inst.index }
 
                         val bg = when {
-                            isMuted -> Color(0xFF121620).copy(alpha = 0.6f)
+                            isSilent -> Color(0xFF121620).copy(alpha = 0.6f)
                             isSelected -> inst.color.copy(alpha = 0.35f)
                             else -> Color(0xFF161C27)
                         }
                         val borderColor = when {
-                            isMuted -> Color.Gray.copy(alpha = 0.3f)
+                            isSilent -> Color.Gray.copy(alpha = 0.3f)
                             isSelected -> Color.White
                             else -> inst.color
                         }
@@ -531,7 +582,7 @@ fun ControlPanel(
                                     Text(
                                         text = inst.name,
                                         color = when {
-                                            isMuted -> Color.Gray
+                                            isSilent -> Color.Gray
                                             isSelected -> Color.White
                                             else -> Color.White.copy(alpha = 0.9f)
                                         },
@@ -639,15 +690,16 @@ fun ControlPanel(
                     Instruments.forEach { inst ->
                         val isSelected = (selectedInstrument == inst.index)
                         val isMuted = uiState.mutedInstruments.contains(inst.index)
+                        val isSilent = !uiState.isAudible(inst.index)
                         val hasActiveNotes = uiState.orbs.any { it.instrumentType == inst.index }
 
                         val bg = when {
-                            isMuted -> Color(0xFF121620).copy(alpha = 0.6f)
+                            isSilent -> Color(0xFF121620).copy(alpha = 0.6f)
                             isSelected -> inst.color.copy(alpha = 0.35f)
                             else -> Color(0xFF161C27)
                         }
                         val borderColor = when {
-                            isMuted -> Color.Gray.copy(alpha = 0.3f)
+                            isSilent -> Color.Gray.copy(alpha = 0.3f)
                             isSelected -> Color.White
                             else -> inst.color
                         }
@@ -681,12 +733,12 @@ fun ControlPanel(
                                 Text(
                                     text = inst.symbol,
                                     fontSize = 18.sp,
-                                    color = if (isMuted) Color.Gray else Color.Unspecified
+                                    color = if (isSilent) Color.Gray else Color.Unspecified
                                 )
                                 Text(
                                     text = inst.name,
                                     color = when {
-                                        isMuted -> Color.Gray.copy(alpha = 0.6f)
+                                        isSilent -> Color.Gray.copy(alpha = 0.6f)
                                         isSelected -> Color.White
                                         else -> Color.White.copy(alpha = 0.85f)
                                     },
@@ -863,6 +915,45 @@ fun BarSelector(
                 contentAlignment = Alignment.Center
             ) {
                 Text("${bar + 1}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+    }
+}
+
+/** Ersetzt auf schmalen Displays mehrere Knöpfe. */
+@Composable
+private fun MoreMenu(onOpenSynthEditor: () -> Unit, onOpenLibrary: () -> Unit, onGenerateRandomGroove: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFB0BEC5).copy(alpha = 0.25f))
+                .border(1.5.dp, Color(0xFFB0BEC5), RoundedCornerShape(12.dp))
+                .clickable { expanded = true }
+                .a11yButton("Weitere Funktionen"),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(text = "⋮", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = Color(0xFF1B2333)
+        ) {
+            listOf(
+                "🎛️ Sound-Editor" to onOpenSynthEditor,
+                "📂 Meine Loops" to onOpenLibrary,
+                "🎲 Zufalls-Groove" to onGenerateRandomGroove
+            ).forEach { (label, action) ->
+                DropdownMenuItem(
+                    text = { Text(label, color = Color.White, fontSize = 14.sp) },
+                    onClick = {
+                        expanded = false
+                        action()
+                    }
+                )
             }
         }
     }

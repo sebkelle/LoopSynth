@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.PI
@@ -70,6 +73,11 @@ typealias SoundOrb = LoopNode
  * @param viewBar Angezeigter und bearbeiteter Takt.
  * @param playBar Gerade gespielter Takt.
  * @param swing Swing-Stufe (0 = gerade, 1 = leicht, 2 = stark).
+ * @param soloInstruments Spuren auf Solo; ist die Menge nicht leer, schweigen alle anderen.
+ * @param trackVolumes Lautstärke je Spur (0..[LoopViewModel.MAX_VOLUME]); fehlende Spuren stehen auf 100 %.
+ * @param savedLoops Bibliothek der gespeicherten Loops, neueste zuerst.
+ * @param currentLoopName Name, unter dem der aktuelle Loop zuletzt gespeichert oder geladen wurde.
+ * @param isExporting Ob gerade eine Audiodatei gerendert wird.
  * @param activeDjEffect Currently active DJ performance pad effect (null = Off, 0 = Freeze/Stutter, 1 = Underwater, 2 = Tape-Stop).
  */
 data class LoopUiState(
@@ -91,11 +99,33 @@ data class LoopUiState(
     val bars: Int = 1,
     val viewBar: Int = 0,
     val playBar: Int = 0,
-    val swing: Int = 0
+    val swing: Int = 0,
+    val soloInstruments: Set<Int> = emptySet(),
+    val trackVolumes: Map<Int, Float> = emptyMap(),
+    val savedLoops: List<LibraryLoop> = emptyList(),
+    val currentLoopName: String? = null,
+    val isExporting: Boolean = false
 ) {
     /** Töne des angezeigten Takts. */
     val orbs: List<LoopNode> get() = nodes.filter { it.bar == viewBar }
     val playheadAngle: Float get() = playheadX * 360f
+
+    fun isAudible(instrumentType: Int): Boolean =
+        instrumentType !in mutedInstruments && (soloInstruments.isEmpty() || instrumentType in soloInstruments)
+
+    fun volume(instrumentType: Int): Float = trackVolumes[instrumentType] ?: 1f
+
+    /** Spuren, die durch Stummschaltung oder Solo gerade nicht erklingen. */
+    val silentInstruments: Set<Int> get() = (0..10).filterNot(::isAudible).toSet()
+
+    val hasAudibleNodes: Boolean get() = nodes.any { isAudible(it.instrumentType) && volume(it.instrumentType) > 0f }
+}
+
+/** Erster freier Name der Form "Name 2", "Name 3" usw. */
+internal fun freeLoopName(name: String, existing: List<LibraryLoop>): String {
+    val taken = existing.map { it.name }.toSet()
+    val base = name.replace(Regex(" \\d+$"), "")
+    return generateSequence(2) { it + 1 }.map { "$base $it" }.first { it !in taken }
 }
 
 /**
@@ -127,13 +157,20 @@ class LoopViewModel(
     private var pulseJob: Job? = null
 
     // Undo stack keeping up to MAX_UNDO_STEPS snapshots of nodes
-    private data class Snapshot(val nodes: List<LoopNode>, val bars: Int)
+    /** @param replaced Vollständiger Loop, falls er durch einen aus der Bibliothek ersetzt wurde. */
+    private data class Snapshot(
+        val nodes: List<LoopNode>,
+        val bars: Int,
+        val loopName: String?,
+        val replaced: SavedLoop? = null
+    )
 
     private val undoStack = ArrayDeque<Snapshot>()
     private var gestureStart: Snapshot? = null
     private var wasPlayingBeforeRecord: Boolean = false
     private var isAudioActive: Boolean = false
     private var resumeOnStart: Boolean = false
+    private var resumeOnFocusGain: Boolean = false
 
     /** Läuft ausschließlich im Audio-Thread (siehe [renderSequencer]). */
     private val sequencer = Sequencer(AudioEngine.SAMPLE_RATE)
@@ -148,6 +185,15 @@ class LoopViewModel(
     private val prefs: SharedPreferences? by lazy {
         try {
             getApplication<Application>().getSharedPreferences("loop_synth_prefs", Context.MODE_PRIVATE)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** null ohne echten App-Kontext (Vorschau, Unit-Tests). */
+    private val audioFocus: AudioFocus? by lazy {
+        try {
+            AudioFocus(getApplication<Application>(), ::onAudioFocusLost, ::onAudioFocusGained)
         } catch (e: Exception) {
             null
         }
@@ -170,7 +216,11 @@ class LoopViewModel(
         /** Lautstärkestufen leise, mittel, laut. */
         val INTENSITY_LEVELS = listOf(0.5f, 0.8f, 1.0f)
 
+        const val MAX_VOLUME = 1.5f
+
         const val MAX_UNDO_STEPS = 20
+
+        private const val LIBRARY_PREFIX = "loop:"
 
         /** 10 harmonische Tonstufen (2 Oktaven C-Dur-Pentatonik) */
         val scaleYLevels = Tuning.Y_LEVELS
@@ -194,6 +244,7 @@ class LoopViewModel(
 
         loadPatchesFromPrefs()
         loadSavedPresetsFromPrefs()
+        loadLibraryFromPrefs()
 
         // Letzten Loop fortsetzen, beim ersten Start direkt einen fertigen Beat erzeugen
         if (!restoreLoop()) generateRandomGroove()
@@ -227,14 +278,36 @@ class LoopViewModel(
     }
 
     private fun saveLoop() {
-        val state = _uiState.value
-        val loop = SavedLoop(state.nodes, state.bars, state.bpm, state.scaleMode, state.swing, state.mutedInstruments)
-        prefs?.edit()?.putString("current_loop", LoopStorage.encode(loop))?.apply()
+        prefs?.edit()
+            ?.putString("current_loop", LoopStorage.encode(currentLoop()))
+            ?.putString("current_loop_name", _uiState.value.currentLoopName)
+            ?.apply()
     }
 
     private fun restoreLoop(): Boolean {
         val loop = prefs?.getString("current_loop", null)?.let(LoopStorage::decode) ?: return false
+        applyLoop(loop, prefs?.getString("current_loop_name", null))
+        return true
+    }
+
+    private fun currentLoop(): SavedLoop {
+        val state = _uiState.value
+        return SavedLoop(
+            nodes = state.nodes,
+            bars = state.bars,
+            bpm = state.bpm,
+            scaleMode = state.scaleMode,
+            swing = state.swing,
+            mutedInstruments = state.mutedInstruments,
+            trackVolumes = state.trackVolumes,
+            patches = audioEngine.patches.withIndex().filter { it.value != SynthPatch() }.associate { it.index to it.value }
+        )
+    }
+
+    /** Ersetzt den aktuellen Loop vollständig, ohne die Klangeinstellungen ([applyPatches]). */
+    private fun applyLoop(loop: SavedLoop, name: String?) {
         audioEngine.currentScaleMode = loop.scaleMode
+        audioEngine.volumes.indices.forEach { audioEngine.volumes[it] = loop.trackVolumes[it] ?: 1f }
         _uiState.update {
             it.copy(
                 nodes = loop.nodes,
@@ -242,10 +315,129 @@ class LoopViewModel(
                 bpm = loop.bpm,
                 scaleMode = loop.scaleMode,
                 swing = loop.swing,
-                mutedInstruments = loop.mutedInstruments
+                mutedInstruments = loop.mutedInstruments,
+                trackVolumes = loop.trackVolumes,
+                soloInstruments = emptySet(),
+                viewBar = it.viewBar.coerceAtMost(loop.bars - 1),
+                playBar = it.playBar.coerceAtMost(loop.bars - 1),
+                currentLoopName = name
             )
         }
-        return true
+    }
+
+    /** Stellt die Klänge aller Spuren ein; fehlende Spuren erhalten den Standardklang. */
+    private fun applyPatches(patches: Map<Int, SynthPatch>) {
+        val editor = prefs?.edit()
+        audioEngine.patches.indices.forEach { track ->
+            val patch = patches[track] ?: SynthPatch()
+            audioEngine.patches[track] = patch
+            editor?.putString("current_patch_$track", LoopStorage.encodePatch(patch))
+        }
+        editor?.apply()
+        _uiState.update { it.copy(activePatch = audioEngine.patches.getOrElse(it.selectedInstrument) { SynthPatch() }) }
+    }
+
+    // =========================================================================
+    // Loop-Bibliothek
+    // =========================================================================
+
+    private fun loadLibraryFromPrefs() {
+        val loops = prefs?.all.orEmpty().mapNotNull { (key, value) ->
+            if (!key.startsWith(LIBRARY_PREFIX) || value !is String) return@mapNotNull null
+            LoopStorage.decodeEntry(key.removePrefix(LIBRARY_PREFIX), value)
+        }
+        _uiState.update { it.copy(savedLoops = loops.sortedByDescending(LibraryLoop::savedAt)) }
+    }
+
+    private fun storeInLibrary(entry: LibraryLoop) {
+        prefs?.edit()?.putString(LIBRARY_PREFIX + entry.name, LoopStorage.encodeEntry(entry))?.apply()
+        _uiState.update { state ->
+            state.copy(savedLoops = listOf(entry) + state.savedLoops.filterNot { it.name == entry.name })
+        }
+    }
+
+    /** Speichert den aktuellen Loop samt Klängen; ein Loop mit demselben Namen wird überschrieben. */
+    fun saveLoopAs(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        storeInLibrary(LibraryLoop(cleanName, System.currentTimeMillis(), currentLoop()))
+        _uiState.update { it.copy(currentLoopName = cleanName) }
+    }
+
+    /** Ersetzt den aktuellen Loop durch einen gespeicherten (per Undo umkehrbar). */
+    fun loadLoop(name: String) {
+        val entry = _uiState.value.savedLoops.find { it.name == name } ?: return
+        gestureStart = null
+        pushUndo(snapshot().copy(replaced = currentLoop()))
+        applyLoop(entry.loop, name)
+        applyPatches(entry.loop.patches)
+    }
+
+    fun duplicateLoop(name: String) {
+        val state = _uiState.value
+        val entry = state.savedLoops.find { it.name == name } ?: return
+        storeInLibrary(entry.copy(name = freeLoopName(name, state.savedLoops), savedAt = System.currentTimeMillis()))
+    }
+
+    fun deleteLoop(name: String) {
+        prefs?.edit()?.remove(LIBRARY_PREFIX + name)?.apply()
+        _uiState.update { state ->
+            state.copy(
+                savedLoops = state.savedLoops.filterNot { it.name == name },
+                currentLoopName = state.currentLoopName.takeIf { it != name }
+            )
+        }
+    }
+
+    // =========================================================================
+    // Audio-Export
+    // =========================================================================
+
+    /**
+     * Rendert den Loop so, wie er gerade klingt, und schreibt ihn als WAV in den Stream aus [open].
+     * [onDone] läuft im Main-Thread und meldet, ob es geklappt hat.
+     */
+    fun exportWav(length: ExportLength, open: () -> OutputStream, onDone: (Boolean) -> Unit) {
+        val state = _uiState.value
+        if (state.isExporting) return
+        _uiState.update { it.copy(isExporting = true) }
+        val engine = audioEngine.offlineCopy()
+        viewModelScope.launch {
+            val succeeded = withContext(Dispatchers.Default) {
+                try {
+                    val pcm = LoopExport.render(state, engine, length)
+                    open().use { LoopExport.writeWav(pcm, it) }
+                    true
+                } catch (_: IOException) {
+                    false
+                } catch (_: SecurityException) {
+                    false
+                }
+            }
+            _uiState.update { it.copy(isExporting = false) }
+            onDone(succeeded)
+        }
+    }
+
+    // =========================================================================
+    // Unterbrechungen durch andere Apps
+    // =========================================================================
+
+    private fun onAudioFocusLost(temporary: Boolean) {
+        val wasPlaying = _uiState.value.isPlaying
+        if (wasPlaying) stopPlayback()
+        resumeOnFocusGain = temporary && (wasPlaying || resumeOnFocusGain)
+    }
+
+    private fun onAudioFocusGained() {
+        if (!resumeOnFocusGain) return
+        resumeOnFocusGain = false
+        if (isAudioActive) {
+            setIsPlaying(true)
+        } else {
+            resumeOnStart = true
+            audioFocus?.abandon()
+        }
     }
 
     private fun resumeAfterRecording() {
@@ -354,7 +546,7 @@ class LoopViewModel(
         for (i in 0..10) {
             val savedStr = p.getString("current_patch_$i", null)
             if (savedStr != null) {
-                val patch = parsePatchString(savedStr)
+                val patch = LoopStorage.decodePatch(savedStr)
                 if (i in audioEngine.patches.indices) {
                     audioEngine.patches[i] = patch
                 }
@@ -385,7 +577,7 @@ class LoopViewModel(
 
     private fun savePatchToPrefs(key: String, patch: SynthPatch) {
         val p = prefs ?: return
-        p.edit().putString(key, formatPatchString(patch)).apply()
+        p.edit().putString(key, LoopStorage.encodePatch(patch)).apply()
     }
 
     private fun savePresetsToPrefs(presets: List<Pair<String, SynthPatch>>) {
@@ -393,31 +585,10 @@ class LoopViewModel(
         p.edit().putString("saved_presets", formatPresetsString(presets)).apply()
     }
 
-    private fun formatPatchString(patch: SynthPatch): String {
-        return "${patch.pitchOffsetSemitones},${patch.lengthMultiplier},${patch.chorus},${patch.reverb},${patch.brightness},${patch.drive}"
-    }
-
-    private fun parsePatchString(str: String): SynthPatch {
-        val parts = str.split(",")
-        if (parts.size < 6) return SynthPatch()
-        return try {
-            SynthPatch(
-                pitchOffsetSemitones = parts[0].toFloat(),
-                lengthMultiplier = parts[1].toFloat(),
-                chorus = parts[2].toFloat(),
-                reverb = parts[3].toFloat(),
-                brightness = parts[4].toFloat(),
-                drive = parts[5].toFloat()
-            )
-        } catch (e: Exception) {
-            SynthPatch()
-        }
-    }
-
     private fun formatPresetsString(presets: List<Pair<String, SynthPatch>>): String {
         return presets.joinToString(";") { (name, patch) ->
             val safeName = name.replace(";", "_").replace("|", "_")
-            "$safeName|${formatPatchString(patch)}"
+            "$safeName|${LoopStorage.encodePatch(patch)}"
         }
     }
 
@@ -427,7 +598,7 @@ class LoopViewModel(
             val parts = item.split("|")
             if (parts.size == 2) {
                 val name = parts[0]
-                val patch = parsePatchString(parts[1])
+                val patch = LoopStorage.decodePatch(parts[1])
                 name to patch
             } else null
         }
@@ -486,7 +657,7 @@ class LoopViewModel(
         if (gestureStart == null) pushUndo(snapshot())
     }
 
-    private fun snapshot() = _uiState.value.let { Snapshot(it.nodes, it.bars) }
+    private fun snapshot() = _uiState.value.let { Snapshot(it.nodes, it.bars, it.currentLoopName) }
 
     private fun pushUndo(snapshot: Snapshot) {
         if (undoStack.size >= MAX_UNDO_STEPS) {
@@ -516,12 +687,17 @@ class LoopViewModel(
         gestureStart = null
         if (undoStack.isNotEmpty()) {
             val previous = undoStack.removeLast()
+            previous.replaced?.let { loop ->
+                applyLoop(loop, previous.loopName)
+                applyPatches(loop.patches)
+            }
             _uiState.update { state ->
                 state.copy(
                     nodes = previous.nodes,
                     bars = previous.bars,
                     viewBar = state.viewBar.coerceAtMost(previous.bars - 1),
                     playBar = state.playBar.coerceAtMost(previous.bars - 1),
+                    currentLoopName = previous.loopName,
                     canUndo = undoStack.isNotEmpty()
                 )
             }
@@ -607,6 +783,25 @@ class LoopViewModel(
         }
     }
 
+    /** Schaltet Solo für eine Spur um. */
+    fun toggleSolo(instrumentType: Int) {
+        _uiState.update { state ->
+            val solo = state.soloInstruments
+            state.copy(soloInstruments = if (instrumentType in solo) solo - instrumentType else solo + instrumentType)
+        }
+    }
+
+    /** Setzt die Lautstärke einer Spur (0..[MAX_VOLUME]), gerundet auf 5 %. */
+    fun setTrackVolume(instrumentType: Int, volume: Float) {
+        if (instrumentType !in audioEngine.volumes.indices) return
+        val rounded = round(volume.coerceIn(0f, MAX_VOLUME) * 20f) / 20f
+        audioEngine.volumes[instrumentType] = rounded
+        _uiState.update { state ->
+            val others = state.trackVolumes - instrumentType
+            state.copy(trackVolumes = if (rounded == 1f) others else others + (instrumentType to rounded))
+        }
+    }
+
     // =========================================================================
     // Grid & Quantization Helpers
     // =========================================================================
@@ -672,11 +867,20 @@ class LoopViewModel(
      */
     fun setIsPlaying(playing: Boolean) {
         if (_uiState.value.isPlaying == playing) return
-        _uiState.update { it.copy(isPlaying = playing) }
-
         if (playing) {
+            if (audioFocus?.request() == false) return
+            resumeOnFocusGain = false
+            _uiState.update { it.copy(isPlaying = true) }
             startPlayheadDisplay()
+        } else {
+            stopPlayback()
+            audioFocus?.abandon()
         }
+    }
+
+    /** Hält den Loop an, behält aber den Audio-Fokus. */
+    private fun stopPlayback() {
+        _uiState.update { it.copy(isPlaying = false) }
     }
 
     /**
@@ -693,12 +897,7 @@ class LoopViewModel(
         val state = _uiState.value
         if (!state.isPlaying) return
         sequencer.advance(state, frames) { node, offset ->
-            audioEngine.triggerSound(
-                instrumentType = node.instrumentType,
-                normalizedPitch = (1f - node.y).coerceIn(0f, 1f),
-                intensity = node.intensity,
-                frameOffset = offset
-            )
+            audioEngine.trigger(node, offset)
             noteMarks.add(NoteMark(startFrame + offset, node.id, node.instrumentType == 0))
         }
         audioEngine.masterTapePitchFactor = sequencer.tapeFactor
@@ -1061,7 +1260,9 @@ class LoopViewModel(
         _uiState.update { state ->
             state.copy(
                 nodes = Groove.generate(state.scaleMode, state.bars),
-                mutedInstruments = emptySet()
+                mutedInstruments = emptySet(),
+                soloInstruments = emptySet(),
+                currentLoopName = null
             )
         }
     }
@@ -1083,7 +1284,7 @@ class LoopViewModel(
      */
     fun clearAll() {
         saveUndoSnapshot()
-        _uiState.update { it.copy(nodes = emptyList()) }
+        _uiState.update { it.copy(nodes = emptyList(), currentLoopName = null) }
     }
 
     // =========================================================================
@@ -1134,6 +1335,7 @@ class LoopViewModel(
         super.onCleared()
         playheadJob?.cancel()
         pulseJob?.cancel()
+        audioFocus?.abandon()
         audioEngine.release()
     }
 }

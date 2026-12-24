@@ -71,7 +71,7 @@ class AudioEngine(filesDir: File? = null) {
 
     companion object {
         const val SAMPLE_RATE = 44100
-        private const val BUFFER_SIZE_SAMPLES = 256
+        const val BUFFER_SIZE_SAMPLES = 256
         private const val MIN_TRACK_BUFFER_BYTES = 8192
         private const val TIMESTAMP_REFRESH_NANOS = 500_000_000L
         private const val TWO_PI = (2.0 * PI).toFloat()
@@ -79,6 +79,9 @@ class AudioEngine(filesDir: File? = null) {
 
     // DSP patch settings array for instruments 0..10
     val patches = Array(11) { SynthPatch() }
+
+    /** Lautstärke je Spur 0..10 (1 = 100 %), gilt für neu gestartete Töne. */
+    val volumes = FloatArray(11) { 1f }
 
     private var storageDir: File? = filesDir
 
@@ -122,6 +125,21 @@ class AudioEngine(filesDir: File? = null) {
     private val engineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val activeVoices = ConcurrentLinkedQueue<Voice>()
+
+    private var isOffline = false
+    private val offlineMixer by lazy { Mixer() }
+
+    /** Kopie mit denselben Klängen, die nichts abspielt, sondern über [renderBlock] gerendert wird. */
+    fun offlineCopy(): AudioEngine = AudioEngine().also { copy ->
+        patches.copyInto(copy.patches)
+        volumes.copyInto(copy.volumes)
+        customSamples.copyInto(copy.customSamples)
+        copy.currentScaleMode = currentScaleMode
+        copy.isOffline = true
+    }
+
+    /** Rendert den nächsten Block ([BUFFER_SIZE_SAMPLES] Samples) einer [offlineCopy]. */
+    fun renderBlock(pcm: ShortArray) = offlineMixer.renderBlock(pcm)
 
     init {
         filesDir?.let { dir ->
@@ -470,6 +488,14 @@ class AudioEngine(filesDir: File? = null) {
         }
     }
 
+    /** Startet den Ton eines [LoopNode]. */
+    fun trigger(node: LoopNode, frameOffset: Int = 0) = triggerSound(
+        instrumentType = node.instrumentType,
+        normalizedPitch = (1f - node.y).coerceIn(0f, 1f),
+        intensity = node.intensity,
+        frameOffset = frameOffset,
+    )
+
     /**
      * Triggers a synthesized or recorded custom sound with full dynamic control and per-track DSP patch settings.
      *
@@ -485,7 +511,7 @@ class AudioEngine(filesDir: File? = null) {
         frameOffset: Int = 0,
     ) {
         // Ohne laufenden Audio-Thread würden sich Stimmen ansammeln und später gleichzeitig erklingen
-        if (!isRunning) return
+        if (!isRunning && !isOffline) return
         val pitch = normalizedPitch.coerceIn(0.0f, 1.0f)
         val dyn = intensity.coerceIn(0.2f, 1.0f)
         val scaleMode = currentScaleMode
@@ -495,7 +521,10 @@ class AudioEngine(filesDir: File? = null) {
         if (instrumentType in (7..10)) {
             val slotIndex = instrumentType - 7
             val sample = customSamples[slotIndex] ?: return
-            activeVoices.add(CustomSampleVoice(sample, pitch, dyn, patch).apply { startOffset = frameOffset })
+            activeVoices.add(CustomSampleVoice(sample, pitch, dyn, patch).apply {
+                startOffset = frameOffset
+                gain = volumes[validSlot]
+            })
             return
         }
 
@@ -510,6 +539,7 @@ class AudioEngine(filesDir: File? = null) {
             else -> KickVoice(pitch, dyn, patch)
         }
         voice.startOffset = frameOffset
+        voice.gain = volumes[validSlot]
         activeVoices.add(voice)
     }
 
@@ -537,16 +567,32 @@ class AudioEngine(filesDir: File? = null) {
     }
 
     private fun audioLoop() {
-        val sampleBuffer = FloatArray(BUFFER_SIZE_SAMPLES)
-        val reverbSendBuffer = FloatArray(BUFFER_SIZE_SAMPLES)
         val pcmBuffer = ShortArray(BUFFER_SIZE_SAMPLES)
-        val reverbEffect = ReverbEffect()
-        val underwaterFilter = UnderwaterFilter()
+        val mixer = Mixer()
 
         while (isRunning) {
+            onRenderBlock?.invoke(writtenFrames, BUFFER_SIZE_SAMPLES)
+            mixer.renderBlock(pcmBuffer)
+
+            val track = audioTrack ?: break
+            val written = track.write(pcmBuffer, 0, BUFFER_SIZE_SAMPLES)
+            if (written < 0) {
+                break
+            }
+            writtenFrames += written
+        }
+    }
+
+    /** Mischt alle klingenden Stimmen mit Hall, Master-Effekt und Limiter. */
+    private inner class Mixer {
+        private val sampleBuffer = FloatArray(BUFFER_SIZE_SAMPLES)
+        private val reverbSendBuffer = FloatArray(BUFFER_SIZE_SAMPLES)
+        private val reverbEffect = ReverbEffect()
+        private val underwaterFilter = UnderwaterFilter()
+
+        fun renderBlock(pcm: ShortArray) {
             sampleBuffer.fill(0.0f)
             reverbSendBuffer.fill(0.0f)
-            onRenderBlock?.invoke(writtenFrames, BUFFER_SIZE_SAMPLES)
 
             val iterator = activeVoices.iterator()
             while (iterator.hasNext()) {
@@ -560,7 +606,7 @@ class AudioEngine(filesDir: File? = null) {
                 voice.startOffset = 0
                 for (i in firstFrame until BUFFER_SIZE_SAMPLES) {
                     if (voice.isFinished) break
-                    val s = voice.nextSample()
+                    val s = voice.nextSample() * voice.gain
                     sampleBuffer[i] += s
                     if (revAmount > 0.0f) {
                         reverbSendBuffer[i] += s * revAmount
@@ -575,15 +621,8 @@ class AudioEngine(filesDir: File? = null) {
                     mixed = underwaterFilter.process(mixed)
                 }
                 val limited = tanh(mixed * 0.85f)
-                pcmBuffer[i] = (limited * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+                pcm[i] = (limited * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
             }
-
-            val track = audioTrack ?: break
-            val written = track.write(pcmBuffer, 0, BUFFER_SIZE_SAMPLES)
-            if (written < 0) {
-                break
-            }
-            writtenFrames += written
         }
     }
 
@@ -645,11 +684,15 @@ class AudioEngine(filesDir: File? = null) {
 
         /** Frame im ersten Block, ab dem die Stimme erklingt. */
         var startOffset: Int
+
+        /** Spurlautstärke. */
+        var gain: Float
         fun nextSample(): Float
     }
 
     private abstract inner class BaseVoice(override val patch: SynthPatch) : Voice {
         override var startOffset = 0
+        override var gain = 1f
         private var lpState = 0.0f
         private var chorusBuffer: FloatArray? = null
         private var chorusWritePos = 0
